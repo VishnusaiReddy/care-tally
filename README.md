@@ -32,7 +32,7 @@ Hindi examples include “पाँच हज़ार दिए”, “कव�
 
 ## Tap and keypad fallbacks
 
-- **Load Sample Stay** opens a fictional case. **+ New Case** keeps another stay separate.
+- **Load Sample Stay** restores the fictional case to its defaults each time. Its three advances total ₹15,800: ₹10,000 on 27 Nov (CT-041), ₹5,000 on 28 Nov (CT-052), and ₹800 on 29 Nov (no receipt). The final bill is ₹58,500 and the hospital deducted ₹12,000. **+ New Case** keeps another stay separate.
 - The keypad works without microphone permission. Payments above ₹1,000 stay **UNVERIFIED** until a receipt photo is attached. A receipt reference alone leaves the stamp in place.
 - Each unverified payment has camera and file-picker controls. A browser camera prompt can require manual approval. If camera access is unavailable, choose an existing photo from the file picker.
 - Optional bill-summary OCR looks for labels such as `Grand total` and `Advances deducted`. Review and confirm the extracted amounts before applying them.

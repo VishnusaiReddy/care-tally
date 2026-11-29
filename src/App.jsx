@@ -119,12 +119,19 @@ export default function App() {
     setCaseEditor(null)
   }
 
-  function switchStay(value) {
+  function switchStay(value, { resetSample = false } = {}) {
     const latest = stateRef.current
+    const hasSample = latest.stays.some(({ id }) => id === 'sample')
     const item = value === 'new' ? makeNewCase(latest.stays, crypto.randomUUID(), t)
-      : value === 'sample' && !latest.stays.some(({ id }) => id === 'sample') ? makeSample(t) : null
+      : value === 'sample' && (resetSample || !hasSample) ? makeSample(t) : null
+    let stays = latest.stays
+    if (item) {
+      stays = item.id === 'sample' && hasSample
+        ? stays.map((stay) => stay.id === 'sample' ? item : stay)
+        : [...stays, item]
+    }
     resetEntry()
-    if (commit((current) => ({ ...current, active: item?.id ?? value, stays: item ? [...current.stays, item] : current.stays }))) {
+    if (commit((current) => ({ ...current, active: item?.id ?? value, stays }))) {
       if (value === 'new') setCaseEditor(item.id)
       setView('payments')
       window.scrollTo(0, 0)
@@ -514,7 +521,7 @@ export default function App() {
               onEdit={() => setCaseEditor(stay.id)}
               onDelete={(item) => setModal({ type: 'deleteCase', caseId: item.id, label: item.label, count: item.entries.length })} />}
           </div>
-          <button type="button" className="sample-button" onClick={() => switchStay('sample')}><FlaskConical size={16} aria-hidden="true" />{t('loadSample')}</button>
+          <button type="button" className="sample-button" onClick={() => switchStay('sample', { resetSample: true })}><FlaskConical size={16} aria-hidden="true" />{t('loadSample')}</button>
         </div>
       </header>
 

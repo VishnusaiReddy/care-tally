@@ -62,6 +62,33 @@ function savedEntries() {
   return JSON.parse(localStorage.getItem(STORAGE_KEY)).stays[0].entries
 }
 
+it('restores the default sample stay after deleting a payment and reloading', () => {
+  renderApp()
+  clickButton('Load Sample Stay')
+  const deletedPayment = document.querySelector('button[aria-label^="Delete ₹800 at "]')
+  act(() => deletedPayment.click())
+  clickButton('Yes', document.querySelector('dialog[open]'))
+
+  act(() => root.unmount())
+  root = createRoot(document.querySelector('#root'))
+  renderApp()
+  expect(document.querySelector('.advance-total .hero-number').textContent).toBe('₹15,000')
+
+  clickButton('Load Sample Stay')
+  expect(document.querySelector('.advance-total .hero-number').textContent).toBe('₹15,800')
+  const { active, stays } = JSON.parse(localStorage.getItem(STORAGE_KEY))
+  expect(active).toBe('sample')
+  expect(stays.find(({ id }) => id === 'sample')).toMatchObject({
+    finalBill: '58,500',
+    deducted: '12,000',
+    entries: [
+      { amount: 10000, receipt: 'CT-041', time: '2026-11-27T06:10:00.000Z' },
+      { amount: 5000, receipt: 'CT-052', time: '2026-11-28T08:50:00.000Z' },
+      { amount: 800, receipt: '', time: '2026-11-29T03:40:00.000Z' },
+    ],
+  })
+})
+
 it.each([
   { language: 'English', code: 'en', keypad: 'Keypad', mic: 'Mic' },
   { language: 'हिन्दी', code: 'hi', keypad: 'कीपैड', mic: 'माइक' },
