@@ -52,36 +52,32 @@ async function speak(text) {
 }
 
 async function careVoiceIntent(text, language, caseContext = null) {
-  const string = { type: 'string' }
-  const number = { type: 'number' }
   const contextNote = caseContext ? `\nActive case data (use ONLY to answer user questions or match saved documents):\n${JSON.stringify(caseContext)}` : ''
   const result = await generate('models/gemini-2.5-flash:generateContent', {
     systemInstruction: { parts: [{ text: `You are Care Tally's family hospital & care voice assistant in India. Classify one spoken request in ${language}, possibly mixed with English, Hindi, or Telugu.
-Return action "none" only if completely unrelated. Preserve proper names and quoted text. Never infer medical doses or give medical diagnoses.
+Respond ONLY with valid JSON. Return {"action":"none"} only if completely unrelated. Preserve proper names and quoted text. Never infer medical doses or give medical diagnoses.
 Supported actions:
-1. Care & Meds actions: careProfile (hospitalName, doctorName, specialist, lastCheckup), saveCareProfile, addMedicine (name, tabletsTotal, perDay, optional dosage/durationDays), renameMedicine, editMedicine, deleteMedicine, addCareDocument, labelCareDocument, renameCareDocument, deleteCareDocument (type: prescription or labReport).
+1. Care & Meds actions:
+- {"action":"careProfile","field":"hospitalName"|"doctorName"|"specialist"|"lastCheckup","value":string}
+- {"action":"saveCareProfile"}
+- {"action":"addMedicine","medicine":{"name":string,"tabletsTotal":number,"perDay":number,"dosage"?:string,"durationDays"?:number}}
+- {"action":"renameMedicine","target"?:string,"name":string}
+- {"action":"editMedicine","target"?:string,"dosage"?:string,"tabletsTotal"?:number,"perDay"?:number}
+- {"action":"deleteMedicine","target"?:string}
+- {"action":"addCareDocument","type":"prescription"|"labReport","title"?:string}
+- {"action":"labelCareDocument","type":"prescription"|"labReport","title":string}
+- {"action":"renameCareDocument","type":"prescription"|"labReport","title":string}
+- {"action":"deleteCareDocument","type":"prescription"|"labReport"}
 2. General assistant actions (when user speaks conversationally across any tab):
-- navigateTab: set tab to "payments", "cover", "counter", or "care" and a brief spokenReply in ${language}.
-- showDocument: when user asks to view a prescription, lab report, or slip (e.g., "show my hair prescription", "blade reports"), set documentQuery (keyword) and spokenReply in ${language}.
-- paymentDraft: when user naturally mentions paying money (e.g., "maine kal 5000 pharmacy ko diya"), set amount, recipient, category ("Hospital Advance" | "Pharmacy & Refill" | "Lab & Scans" | "Doctor Fee" | "Other"), funding ("own" | "insurance").
-- answerQuery: when user asks about their spending, payments, medicines, documents, or insurance balance, compute the exact answer from Active case data and write a warm 1-2 sentence spokenReply in ${language}.${contextNote}` }] },
+- {"action":"navigateTab","tab":"payments"|"cover"|"counter"|"care","spokenReply":string}
+- {"action":"showDocument","documentQuery":string,"spokenReply":string} (when user asks to view a prescription, lab report, or slip)
+- {"action":"paymentDraft","amount":number,"recipient"?:string,"category"?:string,"funding":"own"|"insurance"} (when user naturally mentions paying money)
+- {"action":"answerQuery","spokenReply":string} (compute the exact answer from Active case data and reply warmly in 1-2 sentences in ${language})${contextNote}` }] },
     contents: [{ parts: [{ text }] }],
     generationConfig: {
-      responseMimeType: 'application/json', maxOutputTokens: 450,
-      responseJsonSchema: {
-        type: 'object', required: ['action'], properties: {
-          action: { ...string, enum: [...careVoiceActions, 'navigateTab', 'showDocument', 'paymentDraft', 'answerQuery', 'none'] },
-          field: { ...string, enum: ['hospitalName', 'doctorName', 'specialist', 'lastCheckup'] }, value: string,
-          target: string, name: string, title: string, type: { ...string, enum: Object.keys(documentTypes) },
-          dosage: string, tabletsTotal: number, perDay: number,
-          tab: { ...string, enum: ['payments', 'cover', 'counter', 'care'] },
-          amount: number, recipient: string, category: string, funding: { ...string, enum: ['own', 'insurance'] },
-          documentQuery: string, spokenReply: string,
-          medicine: {
-            type: 'object', properties: { name: string, dosage: string, tabletsTotal: number, perDay: number, durationDays: number },
-          },
-        },
-      },
+      responseMimeType: 'application/json',
+      maxOutputTokens: 450,
+      temperature: 0.1,
     },
   })
   const output = result.candidates?.[0]?.content?.parts?.filter((part) => !part.thought).map((part) => part.text).join('')
