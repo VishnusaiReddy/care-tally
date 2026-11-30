@@ -267,7 +267,7 @@ export default function App() {
   }
 
   function announce(key, { amount, message } = {}) {
-    setNotice({ key, amount })
+    setNotice({ key, amount, message })
     if (voice.assistantActive) voice.speak(message ?? `${t(key)}${amount == null ? '' : `. ${money.format(amount)}`}`)
   }
 
@@ -414,19 +414,47 @@ export default function App() {
     }
   }
 
+  function findDocMatch(docs, query) {
+    if (!docs?.length) return null
+    const q = (query || '').toLowerCase().trim()
+    if (!q) return docs.at(-1)
+    const words = q.split(/\s+/).filter(Boolean)
+    return docs.findLast((d) => {
+      const hay = `${d.title || ''} ${d.type || ''}`.toLowerCase()
+      return hay.includes(q) || words.some((w) => w.length > 2 && hay.includes(w))
+    }) ?? docs.at(-1)
+  }
+
+  function findPaymentMatch(entries, query) {
+    if (!entries?.length) return null
+    const q = (query || '').toLowerCase().trim()
+    if (!q) return entries.at(-1)
+    return entries.findLast((e, i) =>
+      String(i + 1) === q ||
+      (e.recipient || '').toLowerCase().includes(q) ||
+      (e.category || '').toLowerCase().includes(q) ||
+      String(e.amount).includes(q) ||
+      (e.receipt || '').toLowerCase().includes(q)
+    ) ?? entries.at(-1)
+  }
+
   async function resolveCareVoice(heard) {
     const caseId = stateRef.current.active
     const current = activeStay()
     const controller = new AbortController()
     careVoiceRequest.current = controller
     const caseContext = current ? {
+      activeTab: view,
+      activeCaseName: stayName(current, t),
+      allCases: stateRef.current.stays.map((s) => ({ id: s.id, name: stayName(s, t) })),
       hospitalName: latestHospital(current),
+      doctorNote: current.doctorNote || '',
       totalLogged: sumAdvances(current.entries),
       insured: current.insured,
       claimed: current.claimed,
       finalBill: current.finalBill,
       deducted: current.deducted,
-      entries: current.entries.map(({ amount, recipient, category, funding, time, receipt }) => ({ amount, recipient, category, funding, time, receipt })),
+      entries: current.entries.map((e, idx) => ({ number: idx + 1, amount: e.amount, recipient: e.recipient, category: e.category, funding: e.funding, hasPhoto: Boolean(e.photo), receipt: e.receipt })),
       medicines: (current.medicines ?? []).map(({ name, dosage, tabletsTotal, perDay }) => ({ name, dosage, tabletsTotal, perDay })),
       documents: (current.documents ?? []).map(({ id, type, title, time }) => ({ id, type, title, time })),
     } : null
@@ -434,35 +462,110 @@ export default function App() {
       const result = await fetch('/api/voice-intent', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: heard, language: state.language, caseContext }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
       })
       const { intent } = result.ok ? await result.json() : {}
       if (controller.signal.aborted || stateRef.current.active !== caseId) return
-      if (intent?.action === 'navigateTab' && intent.tab) {
-        changeTab(intent.tab)
-        return announce(intent.tab, { message: intent.spokenReply })
+      if (!intent) return setNotice({ key: 'tryAgain' })
+
+      switch (intent.action) {
+        case 'navigateTab':
+          if (intent.tab) changeTab(intent.tab)
+          return announce(intent.tab || 'payments', { message: intent.spokenReply })
+        case 'switchCase': {
+          const q = (intent.caseQuery || '').toLowerCase()
+          const target = stateRef.current.stays.find((s) => stayName(s, t).toLowerCase().includes(q))
+          if (target) {
+            switchStay(target.id)
+            return announce('payments', { message: intent.spokenReply || stayName(target, t) })
+          }
+          return announce('tryAgain', { message: intent.spokenReply })
+        }
+        case 'newCase':
+          switchStay('new')
+          if (intent.name) {
+            const createdId = stateRef.current.active
+            changeStay(createdId, (item) => renameCase(item, intent.name))
+            setCaseEditor(null)
+          }
+          return announce('payments', { message: intent.spokenReply })
+        case 'loadSample':
+          switchStay('sample', { resetSample: true })
+          return announce('loadSample', { message: intent.spokenReply })
+        case 'showDocument': {
+          changeTab('care')
+          const doc = findDocMatch(current.documents, intent.documentQuery)
+          if (!doc) return announce('documentNotFound', { message: intent.spokenReply })
+          setModal({ type: 'photo', photo: doc.photo, title: doc.type })
+          return announce('care', { message: intent.spokenReply || doc.title })
+        }
+        case 'explainDocument': {
+          changeTab('care')
+          const doc = findDocMatch(current.documents, intent.documentQuery)
+          if (!doc) return announce('documentNotFound', { message: intent.spokenReply })
+          setModal({ type: 'explainDocument', document: doc, gemini: careGemini })
+          return announce('care', { message: intent.spokenReply || doc.title })
+        }
+        case 'showReceipt': {
+          changeTab('payments')
+          const entry = findPaymentMatch(current.entries, intent.paymentQuery)
+          if (!entry?.photo) return announce('noPayments', { message: intent.spokenReply })
+          setModal({ type: 'photo', photo: entry.photo })
+          return announce('payments', { message: intent.spokenReply })
+        }
+        case 'explainReceipt': {
+          changeTab('payments')
+          const entry = findPaymentMatch(current.entries, intent.paymentQuery)
+          if (!entry) return announce('noPayments', { message: intent.spokenReply })
+          setModal({ type: 'explainReceipt', entry })
+          return announce('payments', { message: intent.spokenReply })
+        }
+        case 'openCamera':
+          if (intent.targetType === 'prescription' || intent.targetType === 'labReport') {
+            changeTab('care')
+            return openCareDocument(current.id, intent.targetType, intent.title || '', true)
+          }
+          return openCamera({ assign: true })
+        case 'paymentDraft':
+          if (intent.amount > 0) {
+            return stageSpokenPayment({
+              amount: intent.amount,
+              recipient: intent.recipient,
+              category: intent.category,
+              funding: intent.funding,
+            })
+          }
+          return openPayment(voice.assistantActive ? { voiceGuided: true } : undefined)
+        case 'editPayment':
+          return editPayment()
+        case 'undoPayment':
+          return undoPayment()
+        case 'deletePayment':
+          return requestVoiceDeletion(intent)
+        case 'setCover':
+          if (intent.insured != null) updateField('insured', String(intent.insured))
+          if (intent.claimed != null) updateField('claimed', String(intent.claimed))
+          return readCover()
+        case 'readCover':
+          return readCover()
+        case 'readSchemes':
+          changeTab('cover')
+          return announce('schemes', { message: `${schemes.map((scheme) => `${scheme.name}. ${schemeSummary(scheme, state.language)}`).join(' ')} ${t('eligibility')}.` })
+        case 'setDischarge':
+          if (intent.finalBill != null) updateField('finalBill', String(intent.finalBill))
+          if (intent.deducted != null) updateField('deducted', String(intent.deducted))
+          return readDischarge()
+        case 'readDischarge':
+          return readDischarge()
+        case 'saveDoctorNote':
+          if (intent.note) changeStay(current.id, (item) => ({ ...item, doctorNote: intent.note }))
+          changeTab('care')
+          return announce('care', { message: intent.spokenReply })
+        case 'answerQuery':
+          return announce('total', { message: intent.spokenReply })
+        default:
+          if (isCareVoiceIntent(intent)) return applyCareVoice(intent)
       }
-      if (intent?.action === 'showDocument') {
-        changeTab('care')
-        const q = (intent.documentQuery || '').toLowerCase()
-        const doc = (current.documents ?? []).findLast((d) =>
-          (d.title || '').toLowerCase().includes(q) || (d.type || '').toLowerCase().includes(q)
-        ) ?? (current.documents ?? []).at(-1)
-        if (doc) setModal({ type: 'photo', photo: doc.photo, title: doc.type })
-        return announce('care', { message: intent.spokenReply || (doc ? doc.title : t('documentNotFound')) })
-      }
-      if (intent?.action === 'paymentDraft' && intent.amount > 0) {
-        return stageSpokenPayment({
-          amount: intent.amount,
-          recipient: intent.recipient,
-          category: intent.category,
-          funding: intent.funding,
-        })
-      }
-      if (intent?.action === 'answerQuery' && intent.spokenReply) {
-        return announce('total', { message: intent.spokenReply })
-      }
-      if (isCareVoiceIntent(intent)) return applyCareVoice(intent)
     } catch {
       if (controller.signal.aborted || stateRef.current.active !== caseId) return
     } finally {
@@ -879,7 +982,7 @@ export default function App() {
     }
   }
 
-  const noticeText = notice && `${t(notice.key)}${notice.amount == null ? '' : ` · ${money.format(notice.amount)}`}`
+  const noticeText = notice && (notice.amount === undefined && notice.message ? notice.message : `${t(notice.key)}${notice.amount == null ? '' : ` · ${money.format(notice.amount)}`}`)
   const awaitingConfirmation = pending?.caseId === stay.id
   const draftSummary = awaitingConfirmation && `${t(pending.field ?? 'addPayment')} · ${money.format(pending.amount)}`
   const deletionPrompt = modal?.type === 'chooseDeletion' ? t('whichPayment') : modal?.title === 'deletePayment'

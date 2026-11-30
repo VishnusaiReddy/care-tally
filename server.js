@@ -14,7 +14,7 @@ async function readRequest(request) {
   let size = 0
   for await (const part of request) {
     size += part.length
-    if (size > 24_576) throw new Error('Body too large')
+    if (size > 32_768) throw new Error('Body too large')
     parts.push(part)
   }
   return JSON.parse(Buffer.concat(parts).toString('utf8'))
@@ -51,15 +51,53 @@ async function speak(text) {
   return result.steps?.flatMap(({ content }) => content ?? []).findLast(({ type, data }) => type === 'audio' && data)?.data
 }
 
+const universalActions = [
+  'navigateTab', 'showDocument', 'explainDocument', 'showReceipt', 'explainReceipt',
+  'paymentDraft', 'deletePayment', 'undoPayment', 'editPayment',
+  'setCover', 'setDischarge', 'readCover', 'readDischarge', 'readSchemes',
+  'saveDoctorNote', 'openCamera', 'switchCase', 'newCase', 'loadSample',
+  'answerQuery',
+]
+
 async function careVoiceIntent(text, language, caseContext = null) {
-  const contextNote = caseContext ? `\nActive case data (use ONLY to answer user questions or match saved documents):\n${JSON.stringify(caseContext)}` : ''
+  const contextNote = caseContext ? `\nActive App State:\n${JSON.stringify(caseContext)}` : ''
   const result = await generate('models/gemini-2.5-flash:generateContent', {
-    systemInstruction: { parts: [{ text: `You are Care Tally's family hospital & care voice assistant in India. Classify one spoken request in ${language}, possibly mixed with English, Hindi, or Telugu.
-Respond ONLY with valid JSON. Return {"action":"none"} only if completely unrelated. Preserve proper names and quoted text. Never infer medical doses or give medical diagnoses.
-Supported actions:
-1. Care & Meds actions:
+    systemInstruction: { parts: [{ text: `You are Care Tally's universal voice controller for a family hospital & care app in India.
+Understand ANY natural spoken utterance in ${language}, English, Hindi, Telugu, or code-mixed speech, and map it to the exact UI action.
+Respond ONLY with valid JSON. Return {"action":"none"} ONLY if completely unrelated to healthcare/app control.
+Never give medical diagnoses or invent medical dosages. Keep spokenReply warm, clear, and concise (1-2 sentences) in ${language}.
+
+ALL SUPPORTED JSON ACTIONS:
+1. Navigation & Cases:
+- {"action":"navigateTab","tab":"payments"|"cover"|"counter"|"care","spokenReply":string}
+- {"action":"switchCase","caseQuery":string,"spokenReply":string} (switch to an existing stay/case by name)
+- {"action":"newCase","name"?:string,"spokenReply":string} (create a new stay/case)
+- {"action":"loadSample","spokenReply":string} (load the sample stay)
+
+2. Documents & Receipts (viewing or explaining photos):
+- {"action":"showDocument","documentQuery":string,"spokenReply":string} (open/show a saved prescription or lab report photo by title or type, e.g., "open hair prescription", "show lab report")
+- {"action":"explainDocument","documentQuery":string,"spokenReply":string} (explain a saved prescription or lab report in simple language)
+- {"action":"showReceipt","paymentQuery":string,"spokenReply":string} (open a payment's receipt photo by payee, amount, or number like "first receipt")
+- {"action":"explainReceipt","paymentQuery":string,"spokenReply":string} (explain a payment's receipt)
+- {"action":"openCamera","targetType"?: "receipt"|"prescription"|"labReport","title"?:string,"spokenReply":string}
+
+3. Payments & Ledger:
+- {"action":"paymentDraft","amount":number,"recipient"?:string,"category"?: "Hospital Advance"|"Pharmacy & Refill"|"Lab & Scans"|"Doctor Fee"|"Other","funding"?: "own"|"insurance"} (when user mentions paying/spending money)
+- {"action":"editPayment"} (edit last payment)
+- {"action":"undoPayment"} (undo last payment)
+- {"action":"deletePayment","recipient"?:string,"amount"?:number,"number"?:number} (delete a specific payment)
+
+4. Insurance Cover & Discharge Counter Card:
+- {"action":"setCover","insured"?:number,"claimed"?:number} (set total insurance or claimed amount)
+- {"action":"readCover"} (check remaining insurance cover)
+- {"action":"readSchemes"} (read government schemes PM-JAY / Vay Vandana)
+- {"action":"setDischarge","finalBill"?:number,"deducted"?:number} (set final bill or hospital advance deducted)
+- {"action":"readDischarge"} (check discharge bill reconciliation)
+
+5. Care Profile, Doctor Notes & Medicines:
 - {"action":"careProfile","field":"hospitalName"|"doctorName"|"specialist"|"lastCheckup","value":string}
 - {"action":"saveCareProfile"}
+- {"action":"saveDoctorNote","note":string,"spokenReply":string} (save doctor's instructions/note)
 - {"action":"addMedicine","medicine":{"name":string,"tabletsTotal":number,"perDay":number,"dosage"?:string,"durationDays"?:number}}
 - {"action":"renameMedicine","target"?:string,"name":string}
 - {"action":"editMedicine","target"?:string,"dosage"?:string,"tabletsTotal"?:number,"perDay"?:number}
@@ -68,22 +106,20 @@ Supported actions:
 - {"action":"labelCareDocument","type":"prescription"|"labReport","title":string}
 - {"action":"renameCareDocument","type":"prescription"|"labReport","title":string}
 - {"action":"deleteCareDocument","type":"prescription"|"labReport"}
-2. General assistant actions (when user speaks conversationally across any tab):
-- {"action":"navigateTab","tab":"payments"|"cover"|"counter"|"care","spokenReply":string}
-- {"action":"showDocument","documentQuery":string,"spokenReply":string} (when user asks to view a prescription, lab report, or slip)
-- {"action":"paymentDraft","amount":number,"recipient"?:string,"category"?:string,"funding":"own"|"insurance"} (when user naturally mentions paying money)
-- {"action":"answerQuery","spokenReply":string} (compute the exact answer from Active case data and reply warmly in 1-2 sentences in ${language})${contextNote}` }] },
+
+6. Questions & Summaries:
+- {"action":"answerQuery","spokenReply":string} (answer any question about spending, payments, medicines, documents, cover, or discharge using Active App State)${contextNote}` }] },
     contents: [{ parts: [{ text }] }],
     generationConfig: {
       responseMimeType: 'application/json',
-      maxOutputTokens: 450,
+      maxOutputTokens: 500,
       temperature: 0.1,
     },
   })
   const output = result.candidates?.[0]?.content?.parts?.filter((part) => !part.thought).map((part) => part.text).join('')
   const intent = output && JSON.parse(output)
   if (!intent || intent.action === 'none') return null
-  if (['navigateTab', 'showDocument', 'paymentDraft', 'answerQuery'].includes(intent.action)) return intent
+  if (universalActions.includes(intent.action)) return intent
   return isCareVoiceIntent(intent) ? intent : null
 }
 
