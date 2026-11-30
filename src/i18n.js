@@ -46,6 +46,7 @@ const copy = {
   live: ['Live entry', 'लाइव एंट्री', 'ప్రత్యక్ష నమోదు'],
   ready: ['Voice ready', 'माइक तैयार', 'మైక్ సిద్ధం'],
   startingMic: ['Starting mic…', 'माइक शुरू हो रहा है…', 'మైక్ ప్రారంభమవుతోంది…'],
+  requestingMic: ['Waiting for microphone access…', 'माइक की अनुमति का इंतज़ार…', 'మైక్ అనుమతి కోసం వేచి ఉంది…'],
   micBlocked: ['Mic blocked — use Keypad', 'माइक की अनुमति नहीं। कीपैड इस्तेमाल करें।', 'మైక్ అనుమతి లేదు. కీప్యాడ్ వాడండి.'],
   speaking: ['Speaking…', 'बोल रहे हैं…', 'మాట్లాడుతోంది…'],
   unsupported: ['Voice unavailable', 'आवाज़ से एंट्री उपलब्ध नहीं', 'వాయిస్ నమోదు అందుబాటులో లేదు'],

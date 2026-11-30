@@ -72,7 +72,7 @@ const savedStay = () => {
   return stays.find(({ id }) => id === active)
 }
 
-function mockRecorder() {
+function mockRecorder({ deferStart = false } = {}) {
   const track = { stop: vi.fn() }
   const getUserMedia = vi.fn(async () => ({ getTracks: () => [track] }))
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
@@ -81,17 +81,21 @@ function mockRecorder() {
     static isTypeSupported(type) { return type === 'audio/webm;codecs=opus' }
     state = 'inactive'
     mimeType = 'audio/webm;codecs=opus'
-    start() { this.state = 'recording'; activeRecorder = this }
+    start() {
+      this.state = 'recording'
+      activeRecorder = this
+      if (!deferStart) this.onstart?.()
+    }
     stop() {
       this.state = 'inactive'
       this.ondataavailable({ data: new Blob(['clip'], { type: this.mimeType }) })
       void this.onstop()
     }
   })
-  return { getUserMedia, track, finishClip: () => activeRecorder.stop() }
+  return { getUserMedia, track, finishClip: () => activeRecorder.stop(), emitStart: () => activeRecorder.onstart() }
 }
 
-it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'audio-capture'])(
+it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'audio-capture', 'aborted'])(
   'records a mobile command and handles its transcript through the cancellation path (%s)', async (failure) => {
     if (!failure) vi.stubGlobal('SpeechRecognition', undefined)
     const { getUserMedia, track } = mockRecorder()
@@ -123,6 +127,105 @@ it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'audio-capture']
     } })
   },
 )
+
+it.each(['en', 'hi', 'te'])('starts standard %s recognition while the offline pack check is pending', async (language) => {
+  let finishOfflineCheck
+  const offlineCheck = new Promise((resolve) => { finishOfflineCheck = resolve })
+  vi.stubGlobal('SpeechRecognition', class extends TestRecognition {
+    static available = vi.fn(() => offlineCheck)
+  })
+  const t = renderApp(language)
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  expect(recognition).toMatchObject({ lang: `${language}-IN`, processLocally: false })
+  expect(document.querySelector('.voice-status').textContent).toBe(t('listening'))
+  await act(async () => finishOfflineCheck('downloadable'))
+  expect(document.querySelector('.live-card').textContent).not.toContain(t('installOfflineVoice'))
+})
+
+it('aborts silent native startup at 1500 ms and waits for the recorder start event', async () => {
+  vi.useFakeTimers()
+  const { getUserMedia, emitStart } = mockRecorder({ deferStart: true })
+  const abort = vi.fn()
+  let stuckRecognition
+  vi.stubGlobal('SpeechRecognition', class extends TestRecognition {
+    static available = vi.fn(async () => 'downloadable')
+    start() { stuckRecognition = this }
+    abort = abort
+  })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ gemini: true })))
+  let t
+  await act(async () => { t = renderApp('hi') })
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  const lateStart = stuckRecognition.onstart
+  expect(document.querySelector('.voice-status').textContent).toBe(t('startingMic'))
+  await act(async () => { vi.advanceTimersByTime(1499) })
+  expect(getUserMedia).not.toHaveBeenCalled()
+  await act(async () => { vi.advanceTimersByTime(1) })
+  expect(abort).toHaveBeenCalledOnce()
+  expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true })
+  expect(document.querySelector('.voice-status').textContent).toBe(t('startingMic'))
+  act(() => lateStart())
+  expect(document.querySelector('.voice-status').textContent).toBe(t('startingMic'))
+  act(() => emitStart())
+  expect(document.querySelector('.voice-status').textContent).toBe(t('listening'))
+  expect(document.querySelector('.live-card').textContent).not.toContain(t('installOfflineVoice'))
+})
+
+it('releases the microphone and leaves startup when the recorder never starts', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('SpeechRecognition', undefined)
+  const { track, emitStart } = mockRecorder({ deferStart: true })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ gemini: true })))
+  let t
+  await act(async () => { t = renderApp('te') })
+  await act(async () => click(t('mic'), document.querySelector('.thumb-dock')))
+  expect(document.querySelector('.voice-status').textContent).toBe(t('startingMic'))
+  act(() => vi.advanceTimersByTime(1500))
+  expect(track.stop).toHaveBeenCalledOnce()
+  expect(document.querySelector('.voice-status').textContent).toBe(t('voiceFailed'))
+  act(() => emitStart())
+  expect(document.querySelector('.voice-status').textContent).toBe(t('voiceFailed'))
+  expect(document.querySelector('.thumb-dock .mic-button').getAttribute('aria-pressed')).toBe('false')
+})
+
+it.each(['start-timeout', 'language-not-supported', 'aborted'])('tries a fresh standard recognizer after %s and stops if it also hangs', (reason) => {
+  vi.useFakeTimers()
+  const local = { processLocally: false, start: vi.fn(), abort: vi.fn() }
+  const standard = { processLocally: true, start: vi.fn(), abort: vi.fn() }
+  const createRecognition = vi.fn(() => standard)
+  const onStatus = vi.fn()
+  const loop = createVoiceLoop({ recognition: local, createRecognition, onStatus, onTranscript: vi.fn(), onHeard: vi.fn() })
+  loop.setLanguage('te-IN')
+  loop.setOfflineLocale('te-IN', 'te-IN')
+  loop.start()
+  expect(local.processLocally).toBe(true)
+  if (reason === 'start-timeout') vi.advanceTimersByTime(1500)
+  else local.onerror({ error: reason })
+  expect(local.abort).toHaveBeenCalledOnce()
+  expect(createRecognition).toHaveBeenCalledOnce()
+  expect(standard).toMatchObject({ processLocally: false, lang: 'te-IN' })
+  expect(standard.start).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(1500)
+  expect(standard.abort).toHaveBeenCalledOnce()
+  expect(onStatus).toHaveBeenLastCalledWith({ status: 'voiceFailed', assistantActive: false })
+  loop.dispose()
+})
+
+it('starts standard recognition when the browser rejects processLocally', () => {
+  const native = {
+    get processLocally() { return false },
+    set processLocally(_value) { throw new Error('Local processing unavailable') },
+    start() { this.onstart() },
+    abort: vi.fn(),
+  }
+  const onStatus = vi.fn()
+  const loop = createVoiceLoop({ recognition: native, onStatus, onTranscript: vi.fn(), onHeard: vi.fn() })
+  loop.setOfflineLocale('en-IN', 'en-US')
+  loop.start()
+  expect(native.lang).toBe('en-IN')
+  expect(onStatus).toHaveBeenLastCalledWith({ status: 'listening', assistantActive: true })
+  loop.dispose()
+})
 
 it.each([
   { language: 'en', command: 'open care', transcript: 'Can you take me to the care profile', spokenReply: 'Opening care.' },

@@ -388,11 +388,11 @@ describe('continuous Web Speech loop', () => {
     try {
       const { recognition, onStatus, loop } = voiceHarness()
       loop.start()
-      recognition.onend()
+      recognition.onend?.()
       vi.advanceTimersByTime(100)
       expect(recognition.start).toHaveBeenCalledTimes(2)
       recognition.onerror({ error })
-      recognition.onend()
+      recognition.onend?.()
       vi.advanceTimersByTime(3000)
       expect(recognition.start).toHaveBeenCalledTimes(2)
       expect(onStatus).toHaveBeenLastCalledWith({ status: 'micBlocked', assistantActive: false })

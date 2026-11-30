@@ -479,7 +479,7 @@ it('keeps direct camera attachment on the payment card without a chooser', async
 it('saves per-case care details by form and voice, and prefills the payment hospital', () => {
   renderApp(makeStay('test', 'case', 1))
   clickButton('Mic', document.querySelector('.thumb-dock'))
-  expect(recognition.processLocally).toBe(true)
+  expect(recognition.processLocally).toBe(false)
   speak('open medicines')
   const profile = document.querySelector('#stay-view form')
   profile.elements.namedItem('hospitalName').value = 'Vijaya Clinic'

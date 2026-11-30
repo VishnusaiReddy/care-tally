@@ -1,30 +1,40 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 
 const SPEECH_COOLDOWN = 250
+const MIC_START_TIMEOUT = 1500
 const PERMISSION_ERRORS = new Set(['not-allowed', 'service-not-allowed'])
-const RECORDER_ERRORS = new Set([...PERMISSION_ERRORS, 'network', 'language-not-supported', 'audio-capture'])
 const RECORDING_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
 const EMPTY_SESSION_LIMIT = 2
 
-export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatus, onTranscript, onHeard, onFailure,
+export function createVoiceLoop({ recognition, createRecognition, synthesis, makeUtterance, onStatus, onTranscript, onHeard, onFailure,
   shouldShowTranscript = () => true, localSpeech = false }) {
   let assistantActive = false
   let running = false
+  let starting = false
   let pausing = false
-  let blocked = false
+  let failureStatus = null
+  let cloudRetried = false
   let processed = 0
   let heardTranscript = false
   let emptySessions = 0
   let consumedInterim = -1
   let speechInterim = -1
-  let retryDelay = 0
   let resumeAt = 0
   let timer
+  let startupTimer
   let reply = null
   let lang = 'en-IN'
+  let localLanguage
+  let localLocale
 
-  const idleStatus = () => blocked ? 'micBlocked' : recognition ? 'ready' : 'unsupported'
+  const idleStatus = () => failureStatus ?? (recognition ? 'ready' : 'unsupported')
   const report = (status) => onStatus({ status, assistantActive })
+  const activeStatus = () => running && !starting && !pausing ? 'listening' : 'startingMic'
+
+  function clearStartup() {
+    clearTimeout(startupTimer)
+    starting = false
+  }
 
   function schedule(delay) {
     clearTimeout(timer)
@@ -38,45 +48,76 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
     heardTranscript = false
     consumedInterim = -1
     speechInterim = -1
-    recognition.lang = lang
+    const offlineLocale = !cloudRetried && localLanguage === lang ? localLocale : null
+    recognition.lang = offlineLocale || lang
     running = true
+    starting = true
+    if (!reply) report('startingMic')
+    startupTimer = setTimeout(() => fail('start-timeout'), MIC_START_TIMEOUT)
+    try {
+      if ('processLocally' in recognition) recognition.processLocally = Boolean(offlineLocale)
+    } catch {
+      recognition.lang = lang
+    }
     try {
       recognition.start()
     } catch (error) {
-      running = false
-      if (onFailure?.('start-failed')) {
-        stop()
-      } else if (['NotAllowedError', 'SecurityError'].includes(error.name)) {
-        block()
-      } else {
-        recover()
-        schedule(retryDelay)
-      }
+      fail(['NotAllowedError', 'SecurityError'].includes(error.name) ? 'not-allowed' : 'start-failed')
     }
+  }
+
+  function detachRecognition() {
+    clearStartup()
+    clearTimeout(timer)
+    if (!recognition) return
+    recognition.onstart = recognition.onresult = recognition.onerror = recognition.onend = null
+    const needsAbort = running
+    running = pausing = false
+    if (needsAbort) {
+      try { recognition.abort() } catch { /* The failed service may already have disconnected. */ }
+    }
+  }
+
+  function replaceRecognition() {
+    if (!createRecognition) return false
+    const next = createRecognition()
+    if (!next) return false
+    recognition = next
+    bindRecognition(next)
+    return true
+  }
+
+  function fail(reason) {
+    detachRecognition()
+    if (onFailure?.(reason)) return stop()
+    if (reason !== 'not-allowed' && !cloudRetried && replaceRecognition()) {
+      cloudRetried = true
+      emptySessions = 0
+      return begin()
+    }
+    failureStatus = PERMISSION_ERRORS.has(reason) ? 'micBlocked' : 'voiceFailed'
+    stop()
   }
 
   function pause() {
     if (!running || pausing) return
+    clearStartup()
     pausing = true
+    function resetAfterAbort() {
+      detachRecognition()
+      if (!assistantActive) return
+      if (replaceRecognition()) begin()
+      else {
+        failureStatus = 'voiceFailed'
+        stop()
+      }
+    }
+    startupTimer = setTimeout(resetAfterAbort, MIC_START_TIMEOUT)
     try {
       recognition.abort()
     } catch {
-      running = false
-      pausing = false
-      schedule(100)
+      resetAfterAbort()
     }
-  }
-
-  function block() {
-    assistantActive = false
-    blocked = true
-    clearTimeout(timer)
-    report('micBlocked')
-  }
-
-  function recover() {
-    retryDelay = Math.min(retryDelay ? retryDelay * 2 : 500, 4000)
-    report('voiceFailed')
   }
 
   function play() {
@@ -87,7 +128,7 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
       if (reply !== current) return
       reply = null
       resumeAt = Date.now() + SPEECH_COOLDOWN
-      report(assistantActive ? (running ? 'listening' : 'startingMic') : idleStatus())
+      report(assistantActive ? activeStatus() : idleStatus())
       if (!running) schedule(SPEECH_COOLDOWN)
     }
     current.utterance.onend = finish
@@ -99,14 +140,16 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
     }
   }
 
-  if (recognition) {
-    recognition.continuous = true
-    recognition.interimResults = true
-    recognition.onstart = () => {
-      if (assistantActive && !pausing && !reply) report('listening')
+  function bindRecognition(engine) {
+    engine.continuous = true
+    engine.interimResults = true
+    engine.onstart = () => {
+      if (engine !== recognition || !assistantActive || !running || pausing) return
+      clearStartup()
+      report('listening')
     }
-    recognition.onresult = (event) => {
-      if (!assistantActive) return
+    engine.onresult = (event) => {
+      if (engine !== recognition || !assistantActive || !running || pausing) return
       // A bare transcript event is a standalone snapshot, without the browser's cumulative result metadata.
       const standalone = event.resultIndex === undefined && event.results[0]?.isFinal === undefined
       const start = standalone ? 0 : Math.max(processed, event.resultIndex ?? 0)
@@ -126,16 +169,13 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
       const interim = results.slice(interimIndex).map((result) => result[0].transcript).join(' ').trim()
       if (interim && deliver(interim, false) === true && index >= processed) consumedInterim = index
     }
-    recognition.onerror = ({ error }) => {
-      if (!assistantActive || pausing) return
-      if (RECORDER_ERRORS.has(error) && onFailure?.(error)) stop()
-      else if (PERMISSION_ERRORS.has(error)) block()
-      else if (['language-not-supported', 'audio-capture'].includes(error)) {
-        stop()
-        report('unsupported')
-      } else if (error !== 'no-speech' && error !== 'aborted') recover()
+    engine.onerror = ({ error }) => {
+      if (engine !== recognition || !assistantActive || !running || pausing) return
+      if (error !== 'no-speech') fail(error)
     }
-    recognition.onend = () => {
+    engine.onend = () => {
+      if (engine !== recognition) return
+      clearStartup()
       const endedNormally = !pausing
       running = false
       pausing = false
@@ -143,17 +183,21 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
         if (heardTranscript) emptySessions = 0
         else if (endedNormally && !reply) {
           emptySessions += 1
-          if (emptySessions >= EMPTY_SESSION_LIMIT && onFailure?.('empty-result')) return stop()
+          if (emptySessions >= EMPTY_SESSION_LIMIT) return fail('empty-result')
         }
-        if (!retryDelay && !reply) report('startingMic')
-        schedule(retryDelay || 100)
+        if (!reply) report('startingMic')
+        schedule(100)
       }
     }
   }
+  if (recognition) bindRecognition(recognition)
 
   function deliver(text, final, duringSpeech = false) {
+    if (starting) {
+      clearStartup()
+      if (!reply) report('listening')
+    }
     heardTranscript = true
-    retryDelay = 0
     const interruptOnly = Boolean(pausing || reply || duringSpeech)
     if (!interruptOnly && shouldShowTranscript(text)) onTranscript({ text, interim: !final })
     return interruptOnly ? onHeard(text, final, true) : onHeard(text, final)
@@ -164,7 +208,7 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
     reply = null
     synthesis.cancel()
     if (assistantActive) {
-      report(running ? 'listening' : 'startingMic')
+      report(activeStatus())
       if (!running) schedule(0)
     }
   }
@@ -185,9 +229,10 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
   return {
     start() {
       if (!recognition || assistantActive) return
+      if (!recognition.onstart && !replaceRecognition()) bindRecognition(recognition)
       assistantActive = true
-      blocked = false
-      retryDelay = 0
+      failureStatus = null
+      cloudRetried = false
       emptySessions = 0
       report(reply ? 'speaking' : 'startingMic')
       begin()
@@ -197,11 +242,17 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
       if (value === lang) return
       lang = value
       emptySessions = 0
+      cloudRetried = false
       if (assistantActive) {
         if (!reply) report('startingMic')
         if (running) pause()
         else begin()
       }
+    },
+    setOfflineLocale(language, locale) {
+      if (language !== lang) return
+      localLanguage = language
+      localLocale = locale
     },
     speak(text, voiceLanguage = lang) {
       if (!synthesis || !makeUtterance || !text) return false
@@ -223,7 +274,7 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
     interrupt,
     isSpeaking: () => Boolean(reply),
     dispose() {
-      if (recognition) recognition.onstart = recognition.onresult = recognition.onerror = recognition.onend = null
+      detachRecognition()
       stop()
     },
   }
@@ -264,7 +315,6 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
   const [state, setState] = useState({ status: 'unsupported', assistantActive: false })
   const [availability, setAvailability] = useState(null)
   const [transcript, setTranscript] = useState(null)
-  const [captureUnavailable, setCaptureUnavailable] = useState(false)
   const latestVoiceHandlerRef = useRef(onHeard)
   latestVoiceHandlerRef.current = onHeard
   const latestAudioHandler = useRef(onAudio)
@@ -325,7 +375,7 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
     const session = { controller: new AbortController(), chunks: [], locale: lang }
     recording.current = session
     interrupt()
-    setRecordingStatus('startingMic')
+    setRecordingStatus('requestingMic')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       if (recording.current !== session) {
@@ -333,16 +383,17 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
         return
       }
       session.stream = stream
-      setCaptureUnavailable(false)
+      setRecordingStatus('startingMic')
       const preferred = RECORDING_TYPES.find((type) => window.MediaRecorder.isTypeSupported?.(type))
       const recorder = new window.MediaRecorder(stream, { audioBitsPerSecond: 64000, ...(preferred && { mimeType: preferred }) })
       session.recorder = recorder
       recorder.ondataavailable = ({ data }) => { if (data.size) session.chunks.push(data) }
-      recorder.onerror = () => {
+      function failRecording() {
         if (recording.current !== session) return
         abortRecording()
         setRecordingStatus('voiceFailed')
       }
+      recorder.onerror = failRecording
       recorder.onstop = async () => {
         if (recording.current !== session) return
         releaseRecording(session)
@@ -387,14 +438,18 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
         }
       }
       const finish = () => { if (recorder.state === 'recording') recorder.stop() }
+      recorder.onstart = () => {
+        if (recording.current !== session) return
+        clearTimeout(session.timeout)
+        setRecordingStatus('listening')
+        session.timeout = setTimeout(finish, 8000)
+        watchSilence(session, finish)
+      }
+      session.timeout = setTimeout(failRecording, MIC_START_TIMEOUT)
       recorder.start()
-      setRecordingStatus('listening')
-      session.timeout = setTimeout(finish, 8000)
-      watchSilence(session, finish)
     } catch (error) {
       if (recording.current !== session) return
       abortRecording()
-      setCaptureUnavailable(true)
       setRecordingStatus(error.name === 'NotAllowedError' ? 'micBlocked' : 'voiceFailed')
     }
   }
@@ -407,10 +462,13 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
 
   useEffect(() => {
     const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition
-    try { recognition.current = Recognition ? new Recognition() : null } catch { recognition.current = null }
-    if (recognition.current && 'processLocally' in recognition.current) recognition.current.processLocally = true
+    function createRecognition() {
+      try { return Recognition ? new Recognition() : null } catch { return null }
+    }
+    recognition.current = createRecognition()
     const assistant = createVoiceLoop({
       recognition: recognition.current,
+      createRecognition,
       synthesis: window.speechSynthesis,
       makeUtterance: window.SpeechSynthesisUtterance && ((text) => new window.SpeechSynthesisUtterance(text)),
       onStatus: setState,
@@ -442,32 +500,24 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
     let current = true
     const assistant = loop.current
     assistant.setLanguage(lang)
-    function ready(locale) {
+    function ready(locale, downloadable) {
       if (!current) return
-      assistant.setLanguage(locale || lang)
-      setAvailability({ language: lang, locale: locale || null })
+      assistant.setOfflineLocale(lang, locale)
+      setAvailability({ language: lang, downloadable })
     }
-    if (!recognition.current.processLocally || typeof Recognition.available !== 'function') {
-      ready(lang)
-    } else {
+    if ('processLocally' in recognition.current && typeof Recognition.available === 'function') {
       const alternatives = lang === 'en-IN' ? [lang, 'en-US'] : [lang]
       Promise.all(alternatives.map(async (locale) => ({
         locale, status: await Recognition.available({ langs: [locale], processLocally: true }),
       }))).then((options) => {
         if (!current) return
         const installed = options.find(({ status }) => status === 'available')
-        if (installed) return ready(installed.locale)
         const downloadable = options.find(({ status }) => status === 'downloadable')
-        assistant.setLanguage(lang)
-        setAvailability({ language: lang, locale: null, downloadable: downloadable?.locale })
+        ready(installed?.locale, installed ? undefined : downloadable?.locale)
       }).catch(() => ready(null))
     }
     return () => { current = false }
   }, [lang])
-
-  useEffect(() => {
-    if (availability?.language === lang && availability.locale) loop.current?.setLanguage(availability.locale)
-  }, [availability, lang])
 
   async function installOfflineVoice() {
     const locale = availability?.downloadable
@@ -475,7 +525,9 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
     if (!locale || typeof Recognition?.install !== 'function') return
     try {
       if (!await Recognition.install({ langs: [locale], processLocally: true })) return
-      setAvailability((current) => current?.language === lang ? { language: lang, locale } : current)
+      if (await Recognition.available({ langs: [locale], processLocally: true }) !== 'available') return
+      loop.current?.setOfflineLocale(lang, locale)
+      setAvailability((current) => current?.language === lang ? { language: lang } : current)
     } catch { /* The typed command fallback stays available. */ }
   }
 
@@ -484,7 +536,7 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
   function start() {
     setRecordingStatus(null)
     if (nativeAvailable) {
-      loop.current?.setLanguage(availability?.language === lang && availability.locale || lang)
+      loop.current?.setLanguage(lang)
       loop.current?.start()
     } else if (canRecordWithGemini) void startRecording()
     else setRecordingStatus('voiceFailed')
@@ -495,15 +547,16 @@ export function useVoiceAssistant({ lang, geminiAvailable, onAudio, onHeard, sho
     setRecordingStatus(null)
     loop.current?.stop()
   }
+  const status = recordingStatus ?? (state.status === 'speaking' || nativeAvailable ? state.status : canRecordWithGemini ? 'ready' : 'unsupported')
+  const assistantActive = state.assistantActive || ['requestingMic', 'startingMic', 'listening', 'transcribing'].includes(recordingStatus)
+  const captureFailed = !assistantActive && ['micBlocked', 'voiceFailed'].includes(status)
   return {
-    ...state,
-    assistantActive: state.assistantActive || ['startingMic', 'listening', 'transcribing'].includes(recordingStatus),
-    status: recordingStatus ?? (state.status === 'speaking' || nativeAvailable ? state.status : canRecordWithGemini ? 'ready' : 'unsupported'),
+    assistantActive,
+    status,
     transcript,
     supported,
-    typedFallback: (!nativeAvailable || ['unsupported', 'micBlocked', 'voiceFailed'].includes(state.status))
-      && (!canRecordWithGemini || captureUnavailable),
-    installable: availability?.language === lang && Boolean(availability.downloadable),
+    typedFallback: captureFailed || (!nativeAvailable && !canRecordWithGemini),
+    installable: captureFailed && availability?.language === lang && Boolean(availability.downloadable),
     installOfflineVoice,
     start,
     stop,
