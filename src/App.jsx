@@ -100,7 +100,7 @@ export default function App() {
   const stayLabel = stayName(stay, t)
   const editingCase = caseEditor === stay.id
   const lang = languages.find(({ id }) => id === state.language)?.speech ?? 'en-IN'
-  const voice = useVoiceAssistant({ lang, geminiAvailable, onAudio: resolveAudioVoice, onHeard: handleSpoken,
+  const voice = useVoiceAssistant({ lang, geminiAvailable, onAudio: resolveAudioVoice, onHeard: handleSpoken, shouldContinueAudio: waitingForVoiceAnswer,
     shouldShowTranscript: (heard) => !isNegativeReply(heard) && !getVoiceReply(heard) })
   const total = sumAdvances(stay.entries)
   const shownPayments = ledgerFilter?.caseId === stay.id
@@ -182,7 +182,7 @@ export default function App() {
     cancelScan()
     cancelPhotos()
     careVoiceRequest.current?.abort()
-    voice.cancelCapture()
+    if (!voiceReadback.current) voice.cancelCapture()
     stage(null)
     voice.clearTranscript()
     setNotice(null)
@@ -647,6 +647,7 @@ export default function App() {
       ...summarize(current),
       activeTab: view,
       dialog: voiceModalRef.current.modal?.type ?? (alertRef.current ? 'alert' : null),
+      pendingConfirmation: pendingRef.current ? { action: pendingRef.current.action, field: pendingRef.current.field } : null,
       paymentStep: voiceModalRef.current.step,
       paymentDraft: voiceModalRef.current.payment?.draft,
       cameraPhase: camera.current?.phase() ?? null,
@@ -675,8 +676,12 @@ export default function App() {
       const { intent, transcript } = result.ok ? await result.json() : {}
       if (signal.aborted || stateRef.current.active !== caseId) return
       if (captureSignal) {
-        if (typeof transcript !== 'string' || !transcript.trim()) return announce('tryAgain')
-        return handleSpoken(transcript, true, false, { intent })
+        if (typeof transcript !== 'string' || !transcript.trim()) {
+          announce('tryAgain')
+          return false
+        }
+        handleSpoken(transcript, true, false, { intent })
+        return true
       }
       if (!intent || (allowedActions && !allowedActions.includes(intent.action))) return announce('tryAgain')
 
@@ -691,8 +696,13 @@ export default function App() {
 
   async function resolveAudioVoice(input, signal) {
     voiceReadback.current = true
-    try { await resolveCareVoice(input, undefined, signal) }
+    try { return await resolveCareVoice(input, undefined, signal) }
     finally { voiceReadback.current = false }
+  }
+
+  function waitingForVoiceAnswer() {
+    const type = voiceModalRef.current.modal?.type
+    return Boolean(pendingRef.current || alertRef.current || caseEditor || (type && !['photo', 'explainDocument', 'explainReceipt'].includes(type)))
   }
 
   function queue(action) {
@@ -1090,6 +1100,7 @@ export default function App() {
       if (!command && audioResult?.intent?.action === 'answerPaymentField' && voiceModalRef.current.step) {
         return applyVoiceAction(audioResult.intent)
       }
+      if (!voiceModalRef.current.step) return announce('editPaymentVoice')
       return fillSpokenPayment(heard, command, !audioResult)
     }
     if (cameraPhase) {
@@ -1104,7 +1115,7 @@ export default function App() {
       else return resolve(['capturePhoto', 'retakePhoto', 'savePhoto', 'choosePhoto', 'closeDialog'])
       return
     }
-    if (caseEditor && /^(?:save(?: (?:the )?name)?|confirm|yes)[.!]?$/iu.test(heard.trim())) return caseNameForm.current?.requestSubmit()
+    if (caseEditor && (confirmationReply(heard, 'value') === 'confirmValue' || /^save (?:the )?name[.!]?$/iu.test(heard.trim()))) return caseNameForm.current?.requestSubmit()
     if (caseEditor && !command) return applyVoiceAction({ action: 'renameCase', name: heard.replace(/^(?:call it|name it)\s+/iu, '') })
     if (caseMenu.current?.open && !command && findVoiceCase(heard)) return applyVoiceAction({ action: 'switchCase', caseQuery: heard })
     const named = !command && heard.match(/^(?:hey[, ]+)?(?:show|open|find|give me|explain)\s+(?:(?:my|the)\s+)?(.+?)[.!?]*$/iu)
@@ -1112,7 +1123,7 @@ export default function App() {
       return openSpokenDocument({ action: /\bexplain\b/iu.test(heard) ? 'explainDocument' : 'showDocument', documentQuery: named[1] })
     }
     if (!command) {
-      if (pendingRef.current) announce('tryAgain')
+      if (pendingRef.current) void resolve(pendingRef.current.action === 'payment' ? ['editPayment', 'closeDialog'] : ['closeDialog'])
       else void resolve()
       return false
     }
@@ -1417,7 +1428,7 @@ export default function App() {
   const hint = t(voice.typedFallback ? 'commandFallback' : fallback || !voice.supported ? 'fallback' : voice.assistantActive ? 'listeningHint' : 'voiceHint')
   const closeModal = () => {
     careVoiceRequest.current?.abort()
-    voice.cancelCapture()
+    if (!voiceReadback.current) voice.cancelCapture()
     voice.interrupt()
     setVoiceModal(null)
   }

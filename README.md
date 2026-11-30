@@ -47,7 +47,7 @@ Vite writes the production build to `dist/`. Serve that directory on HTTPS for m
 
 Choose English, हिन्दी, or తెలుగు. Tap **Mic** and grant the browser permission. In streaming mode, speak directly or prefix a command with “Hey Care Tally.” “No,” “Cancel,” and “Close” interrupt the readback and dismiss the current prompt or dialog as soon as the browser recognizes them. “Skip” advances a skippable payment question on interim speech. Give other answers after the prompt finishes. Say “Stop listening” to turn off the mic.
 
-With Gemini configured, Hindi and Telugu start in recording mode. English starts with native recognition when available and switches to recording if recognition fails. Tap the Mic again to send the clip. The app also sends after a pause in speech or at eight seconds. Each turn is processed after the clip ends. Tap the Mic in a dialog to record the next answer or to interrupt playback and record “No.” Microphone and camera permissions require localhost or HTTPS on browsers that enforce secure contexts.
+English, Hindi, and Telugu all start with streaming browser recognition when available. With Gemini configured, the app switches to recording when native recognition is unsupported, fails, or ends twice without a transcript. In recording mode, tap Mic to send the clip early or pause after speaking to send it automatically. Recording starts again after the readback when a dialog needs a follow-up answer. Microphone and camera permissions require localhost or HTTPS on browsers that enforce secure contexts.
 
 | Task | Say |
 | --- | --- |

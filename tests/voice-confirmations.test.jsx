@@ -76,21 +76,22 @@ function mockRecorder() {
   const track = { stop: vi.fn() }
   const getUserMedia = vi.fn(async () => ({ getTracks: () => [track] }))
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  let activeRecorder
   vi.stubGlobal('MediaRecorder', class {
     static isTypeSupported(type) { return type === 'audio/webm;codecs=opus' }
     state = 'inactive'
     mimeType = 'audio/webm;codecs=opus'
-    start() { this.state = 'recording' }
+    start() { this.state = 'recording'; activeRecorder = this }
     stop() {
       this.state = 'inactive'
       this.ondataavailable({ data: new Blob(['clip'], { type: this.mimeType }) })
       void this.onstop()
     }
   })
-  return { getUserMedia, track }
+  return { getUserMedia, track, finishClip: () => activeRecorder.stop() }
 }
 
-it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'no-speech'])(
+it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'audio-capture'])(
   'records a mobile command and handles its transcript through the cancellation path (%s)', async (failure) => {
     if (!failure) vi.stubGlobal('SpeechRecognition', undefined)
     const { getUserMedia, track } = mockRecorder()
@@ -117,21 +118,22 @@ it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'no-speech'])(
     expect(dialog()).toBeNull()
     expect(track.stop).toHaveBeenCalledOnce()
     const body = JSON.parse(api.mock.calls.find(([path]) => path === '/api/voice-intent')[1].body)
-    expect(body).toMatchObject({ audioBase64: 'Y2xpcA==', mimeType: 'audio/webm;codecs=opus', caseContext: {
+    expect(body).toMatchObject({ audioBase64: 'Y2xpcA==', mimeType: 'audio/webm', caseContext: {
       activeTab: 'payments', dialog: 'alert', allCases: [{ id: 'test', entries: [], medicines: [], documents: [] }],
     } })
   },
 )
 
 it.each([
-  { language: 'hi', pack: 'unavailable', transcript: 'मेरी देखभाल वाली जानकारी कहाँ है', spokenReply: 'देखभाल की जानकारी खोल रही हूँ।' },
-  { language: 'te', pack: 'available', transcript: 'నా సంరక్షణ వివరాలు ఎక్కడ ఉన్నాయి', spokenReply: 'మీ సంరక్షణ వివరాలు తెరుస్తున్నాను.' },
-])('records $language directly with Gemini and executes its localized intent ($pack native pack)', async ({ language, pack, transcript, spokenReply }) => {
+  { language: 'en', command: 'open care', transcript: 'Can you take me to the care profile', spokenReply: 'Opening care.' },
+  { language: 'hi', command: 'देखभाल और दवाएँ खोलो', transcript: 'मेरी देखभाल वाली जानकारी कहाँ है', spokenReply: 'देखभाल की जानकारी खोल रही हूँ।' },
+  { language: 'te', command: 'కేర్ అండ్ మెడ్స్ తెరువు', transcript: 'నా సంరక్షణ వివరాలు ఎక్కడ ఉన్నాయి', spokenReply: 'మీ సంరక్షణ వివరాలు తెరుస్తున్నాను.' },
+])('streams $language first with Gemini enabled and records only after native recognition fails', async ({ language, command, transcript, spokenReply }) => {
   const { getUserMedia, track } = mockRecorder()
   const nativeStart = vi.spyOn(TestRecognition.prototype, 'start')
   vi.stubGlobal('SpeechRecognition', undefined)
   vi.stubGlobal('webkitSpeechRecognition', class extends TestRecognition {
-    static available = vi.fn(async () => pack)
+    static available = vi.fn(async () => 'available')
   })
   const api = vi.fn(async (path) => {
     if (path === '/api/capabilities') return Response.json({ gemini: true })
@@ -142,14 +144,22 @@ it.each([
   let t
   await act(async () => { t = renderApp(language) })
   await act(async () => click(t('mic'), document.querySelector('.thumb-dock')))
-  expect(nativeStart).not.toHaveBeenCalled()
+  expect(nativeStart).toHaveBeenCalledOnce()
+  expect(recognition.lang).toBe(`${language}-IN`)
+  speak(command, false)
+  expect(headline()).toBe(command)
+  expect(document.querySelector('.segments [aria-pressed="true"]').textContent).toBe(t('payments'))
+  speak(command)
+  expect(document.querySelector('.segments [aria-pressed="true"]').textContent).toBe(t('care'))
+  expect(getUserMedia).not.toHaveBeenCalled()
+  await act(async () => recognition.onerror({ error: 'language-not-supported' }))
   expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true })
   await act(async () => {
     click(t('stopMic'), document.querySelector('.thumb-dock'))
     await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/api/voice-intent', expect.any(Object)))
   })
   const body = JSON.parse(api.mock.calls.find(([path]) => path === '/api/voice-intent')[1].body)
-  expect(body).toMatchObject({ language, audioBase64: 'Y2xpcA==', mimeType: 'audio/webm;codecs=opus' })
+  expect(body).toMatchObject({ language, audioBase64: 'Y2xpcA==', mimeType: 'audio/webm' })
   expect(headline()).toBe(spokenReply)
   expect(document.querySelector('.segments [aria-pressed="true"]').textContent).toBe(t('care'))
   expect(track.stop).toHaveBeenCalledOnce()
@@ -178,8 +188,8 @@ it.each([
   expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/capabilities'])
 })
 
-it('hands an active regional native session to the recorder when capabilities finish loading', async () => {
-  const { getUserMedia, track } = mockRecorder()
+it('keeps a regional native session running when Gemini capabilities finish loading', async () => {
+  const { getUserMedia } = mockRecorder()
   let finishCapabilities
   vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { finishCapabilities = resolve })))
   const abort = vi.spyOn(TestRecognition.prototype, 'abort')
@@ -188,30 +198,62 @@ it('hands an active regional native session to the recorder when capabilities fi
   expect(recognition.lang).toBe('te-IN')
   expect(getUserMedia).not.toHaveBeenCalled()
   await act(async () => finishCapabilities(Response.json({ gemini: true })))
-  expect(abort).toHaveBeenCalledOnce()
-  expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true })
-  click('English', document.querySelector('.language-pill'))
-  expect(track.stop).toHaveBeenCalledOnce()
+  expect(abort).not.toHaveBeenCalled()
+  expect(getUserMedia).not.toHaveBeenCalled()
 })
 
-it.each(['hi-IN', 'te-IN'])('offers a recorder handoff when %s ends without a handled command', (locale) => {
+it.each(['en-IN', 'hi-IN', 'te-IN'])('offers a recorder handoff after two empty %s sessions', (locale) => {
+  vi.useFakeTimers()
   const native = { start: vi.fn(), abort: vi.fn() }
   const onFailure = vi.fn(() => true)
-  const received = vi.fn((text) => text === 'recognized')
+  const received = vi.fn(() => false)
   const loop = createVoiceLoop({ recognition: native, onStatus: vi.fn(), onTranscript: vi.fn(), onHeard: received, onFailure })
   loop.setLanguage(locale)
   loop.start()
+  native.onend()
+  expect(onFailure).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(100)
   native.onresult({ results: [[{ transcript: 'unrecognized' }]] })
   native.onend()
+  expect(onFailure).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(100)
+  native.onerror({ error: 'no-speech' })
+  native.onend()
+  expect(onFailure).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(100)
+  native.onend()
   expect(onFailure).toHaveBeenCalledExactlyOnceWith('empty-result')
-  loop.start()
-  native.onend()
-  expect(onFailure).toHaveBeenCalledTimes(2)
-  loop.start()
-  native.onresult({ results: [[{ transcript: 'recognized' }]] })
-  native.onend()
-  expect(onFailure).toHaveBeenCalledTimes(2)
   loop.dispose()
+})
+
+it.each([
+  { language: 'hi', payment: '5000 सुरेश को दिए', confirm: 'हाँ', recipient: 'सुरेश' },
+  { language: 'te', payment: '5000 సురేష్ కి ఇచ్చాను', confirm: 'అవును', recipient: 'సురేష్' },
+])('automatically records the next $language payment turn and confirms it', async ({ language, payment, confirm, recipient }) => {
+  vi.stubGlobal('SpeechRecognition', undefined)
+  const { getUserMedia, finishClip, track } = mockRecorder()
+  const turns = [payment, confirm]
+  const api = vi.fn(async (path) => {
+    if (path === '/api/capabilities') return Response.json({ gemini: true })
+    if (path === '/api/voice-intent') return Response.json({ transcript: turns.shift() })
+    return Response.json({ fallback: true })
+  })
+  vi.stubGlobal('fetch', api)
+  let t
+  await act(async () => { t = renderApp(language) })
+  await act(async () => click(t('mic'), document.querySelector('.thumb-dock')))
+  await act(async () => {
+    finishClip()
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2))
+  })
+  expect(savedEntries()).toEqual([])
+  await act(async () => {
+    finishClip()
+    await vi.waitFor(() => expect(savedEntries()).toMatchObject([{ amount: 5000, recipient }]))
+  })
+  const voiceCalls = api.mock.calls.filter(([path]) => path === '/api/voice-intent')
+  expect(JSON.parse(voiceCalls[1][1].body)).toMatchObject({ language, caseContext: { pendingConfirmation: { action: 'payment' } } })
+  expect(track.stop).toHaveBeenCalledTimes(2)
 })
 
 it('dismisses a speaking alert on interim Close without waiting for its final result', () => {

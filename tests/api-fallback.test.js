@@ -119,6 +119,19 @@ it('preserves the spoken cancellation when Gemini returns an out-of-scope action
   expect(await call(handlers, 'voice-intent', body)).toEqual({ status: 200, body: { fallback: true, transcript: 'No!' } })
 })
 
+it.each([' audio/webm ; codecs=opus ', ' ; codecs=opus', undefined])('sends the base WebM type for %s', async (mimeType) => {
+  const upstream = vi.fn().mockResolvedValue(Response.json({
+    candidates: [{ content: { parts: [{ text: JSON.stringify({ action: 'readCover', transcript: 'కవర్ చూపించు', spokenReply: 'Opening cover.' }) }] } }],
+  }))
+  vi.stubGlobal('fetch', upstream)
+  const handlers = await loadRoutes('test-configured-key')
+  const body = JSON.stringify({ audioBase64: 'dGVzdA==', mimeType, language: 'te' })
+  expect(await call(handlers, 'voice-intent', body)).toEqual({
+    status: 200, body: { intent: { action: 'readCover' }, transcript: 'కవర్ చూపించు' },
+  })
+  expect(JSON.parse(upstream.mock.lastCall[1].body).contents[0].parts[1].inlineData.mimeType).toBe('audio/webm')
+})
+
 it.each([
   ['hi', 'Hindi in Devanagari script', 'भुगतान खोल रही हूँ।'],
   ['te', 'Telugu in Telugu script', 'చెల్లింపులు తెరుస్తున్నాను.'],

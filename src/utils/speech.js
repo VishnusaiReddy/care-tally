@@ -75,12 +75,12 @@ const fundingSuffix = /\s+(?<prefix>(?:from|using|through|via)\s+)?(?:(?<own>own
 const receiptLabel = /\s+(?:receipt(?: (?:number|no\.?))?|रसीद(?: नंबर)?|రసీదు(?: సంఖ్య)?)\s+(.+)$/iu
 const personLabel = /\s+(?:for|patient(?: name)?|payee name|मरीज़ का नाम|के लिए|రోగి పేరు|కోసం)\s+(.+)$/iu
 const paymentNumberLabel = /^(?:payment|भुगतान|చెల్లింపు)\s+/iu
-const careNavigation = /^(?:open (?:care(?:\s*(?:&|and)\s*meds)?|meds|medicines)|(?:देखभाल|दवाएँ) (?:दिखाएँ|खोलें)|(?:సంరక్షణ|మందులు) (?:చూపించండి|తెరవండి))$/iu
+const careNavigation = /^(?:open (?:care(?:\s*(?:&|and)\s*meds)?|meds|medicines)|(?:देखभाल(?: और दवाएँ)?|दवाएँ) (?:दिखाएँ|दिखाओ|खोलें|खोलो)|(?:సంరక్షణ(?: మరియు మందులు)?|మందులు|కేర్(?: అండ్ మెడ్స్)?) (?:చూపించండి|చూపించు|తెరవండి|తెరువు))$/iu
 const doctorLabel = /^(?:doctor(?: name)?|डॉक्टर(?: का नाम)?|చికిత్స చేసే వైద్యుడు|డాక్టర్(?: పేరు)?)(?:\s*[:=]\s*|\s+(?:is\s+|to\s+)?)(.+)$/iu
 const hospitalLabel = /^(?:hospital(?: name)?|clinic|अस्पताल(?: का नाम)?|क्लिनिक|ఆసుపత్రి(?: పేరు)?|క్లినిక్)(?:\s*[:=]\s*|\s+(?:is\s+|to\s+)?)(.+)$/iu
 const specialistLabel = /^(?:specialist|specialty|विशेषज्ञ(?:ता)?|స్పెషలిస్ట్|నిపుణుడు)\s*[:=]?\s+(.+)$/iu
 const lastCheckupLabel = /^(?:last checkup|last check-up|पिछली जाँच|आखिरी जाँच|చివరి చెకప్|చివరి పరీక్ష)\s*[:=]?\s+(.+)$/iu
-const medicineCommand = /^(?:add (?:a )?(?:medicine|med)|दवा जोड़ें|ఔషధం జోడించండి|మందు జోడించండి)\s+(.+?)\s+(\S+)\s+(?:tablets?|pills?|गोली|गोलियाँ|గోళీలు|మాత్రలు)\s+(\S+)\s+(?:daily|per day|a day|रोज़|रोज|प्रतिदिन|రోజూ|రోజుకు|ప్రతిరోజూ)(?:\s+(.*))?$/iu
+const medicineCommand = /^(?:add (?:a )?(?:medicine|med)|दवा जोड़ें|ఔషధం జోడించండి|మందు జోడించండి)\s+(.+?)\s+(\S+)\s+(?:tablets?|pills?|गोली|गोलियाँ|గోళీలు|మాత్రలు|goli|goliyan|ma?atralu)\s+(\S+)\s+(?:daily|per day|a day|रोज़|रोज|प्रतिदिन|రోజూ|రోజుకు|ప్రతిరోజూ|roz|rozu|roju|rojuku)(?:\s+(.*))?$/iu
 const careDocumentKind = '(prescriptions?|slip|(?:lab |test )?reports?|test|scan|नुस्खा|पर्ची|प्रिस्क्रिप्शन|(?:लैब )?रिपोर्ट|ప్రిస్క్రిప్షన్|(?:ల్యాబ్ )?రిపోర్ట్|నివేదిక)'
 const prescriptionKind = /^(?:prescriptions?|slip|नुस्खा|पर्ची|प्रिस्क्रिप्शन|ప్రిస్క్రిప్షన్)$/iu
 const documentVerb = 'दिखाएँ|दिखाएं|दिखाओ|खोलें|खोलो|समझाएँ|समझाएं|समझाओ|చూపించండి|చూపించు|తెరవండి|తెరువు|వివరించండి|వివరించు'
@@ -99,6 +99,7 @@ export function findCareDocument(documents, query, requestedType) {
   const exact = candidates.find(({ title }) => normalized(title) === text)
   if (exact) return exact
   const keyword = (kind ? text.slice(0, kind.index).trim() : text).replace(/\s+(?:की|ki|ka)$/u, '')
+    .replace(/^(?:ब्लड|బ్లడ్)$/u, 'blood')
   if (!keyword || recentDocument.test(keyword)) return candidates[0]
   return candidates.find(({ title }) => normalized(title) === keyword)
     ?? candidates.find(({ title }) => keyword.split(' ').every((word) => normalized(title).split(' ').some((part) => part.startsWith(word))))
@@ -178,10 +179,10 @@ function cameraAction(text, phase) {
 function workflowAction(text) {
   const append = text.match(/^(?:append|add)\s+to\s+(?:(?:my|the)\s+)?doctor(?:'s)? (?:instructions?|note)[\s:=]+(.+)$|^डॉक्टर के निर्देश में जोड़ें\s+(.+)$|^డాక్టర్ సూచనలకు జోడించండి\s+(.+)$/iu)
   if (append) return { action: 'appendDoctorNote', note: append.slice(1).find(Boolean) }
+  if (/^(?:clear (?:the )?doctor(?:'s)? (?:note|instructions)|डॉक्टर के निर्देश (?:मिटाएँ|मिटाओ|हटाएँ|हटाओ)|డాక్టర్ సూచనలు (?:తొలగించండి|తొలగించు))$/iu.test(text)) return { action: 'saveDoctorNote', note: '' }
+  if (/^(?:read (?:the )?doctor(?:'s)? (?:note|instructions)|डॉक्टर के निर्देश (?:पढ़ें|पढ़ो)|డాక్టర్ సూచనలు (?:చదవండి|చదువు))$/iu.test(text)) return { action: 'readDoctorNote' }
   const note = text.match(/^(?:(?:write|save|set|update)\s+(?:(?:my|the)\s+)?)?(?:doctor(?:'s)? (?:instructions?|note)|doctor said|डॉक्टर (?:के निर्देश|ने कहा)|డాక్టర్ (?:సూచనలు|చెప్పారు))[\s:=]+(.+)$/iu)
   if (note) return { action: 'saveDoctorNote', note: note[1] }
-  if (/^(?:clear (?:the )?doctor(?:'s)? (?:note|instructions)|डॉक्टर के निर्देश (?:मिटाएँ|हटाएँ)|డాక్టర్ సూచనలు తొలగించండి)$/iu.test(text)) return { action: 'saveDoctorNote', note: '' }
-  if (/^(?:read (?:the )?doctor(?:'s)? (?:note|instructions)|डॉक्टर के निर्देश पढ़ें|డాక్టర్ సూచనలు చదవండి)$/iu.test(text)) return { action: 'readDoctorNote' }
   const keypad = text.match(/^(?:(?:open|show|use) (?:the )?)?(?:(total insurance|amount claimed|final bill(?: total)?|advances? deducted) )?keypad$/iu)
   if (keypad) return { action: 'openKeypad', field: ({ 'total insurance': 'insured', 'amount claimed': 'claimed', 'final bill': 'finalBill', 'final bill total': 'finalBill', 'advance deducted': 'deducted', 'advances deducted': 'deducted' })[keypad[1]?.toLowerCase()] }
   if (/^(?:emergency(?: 108)?|open emergency(?: alert)?|आपातकाल|అత్యవసరం)$/iu.test(text)) return { action: 'emergency' }
@@ -284,42 +285,61 @@ function paymentFieldEdit(text) {
   return fields ? { action: 'editPaymentFields', fields } : null
 }
 
-const showRegional = 'dikhao|dikhayen?|dikhaiye|batao|batayen?|bataiye|ch(?:u|uu|oo)(?:pinch|d)(?:u|andi)'
-const openRegional = 'kholo|khol(?:iye|en)|terav(?:u|andi)|teruvu'
-const performRegional = 'karo|kijiye|karen|kar(?: do| dijiye)|chey+(?:i|andi)|cheyyi'
-const removeRegional = 'hatao|hataiye|hataen|mitao|mitaiye|mitaen|tolaginch(?:u|andi)'
-const commandsInRomanScript = [
+const showRegional = 'दिखाओ|दिखाएँ|दिखाएं|बताओ|बताएँ|చూపించు|చూపించండి|చెప్పు|చెప్పండి|dikhao|dikhayen?|dikhaiye|batao|batayen?|bataiye|ch(?:u|uu|oo)(?:pinch|d)(?:u|andi)'
+const openRegional = 'खोलो|खोलें|తెరువు|తెరవండి|kholo|khol(?:iye|en)|terav(?:u|andi)|teruvu'
+const performRegional = 'करो|करें|कीजिए|చేయండి|చేయి|karo|kijiye|karen|kar(?: do| dijiye)|chey+(?:i|andi)|cheyyi'
+const removeRegional = 'हटाओ|हटाएँ|मिटाओ|मिटाएँ|తొలగించు|తొలగించండి|hatao|hataiye|hataen|mitao|mitaiye|mitaen|tolaginch(?:u|andi)'
+const paymentLabel = '(?:payment|भुगतान|पेमेंट|చెల్లింపు|పేమెంట్|bhugta?n|che[l]+limpu)'
+const medicineLabel = '(?:medicine|med|दवा|दवाई|మందు|ఔషధం|dawai|dava|dawa|mandu)'
+const regionalCommands = [
   [`^(english|hindi|telugu) (?:mein? (?:bolo|boliye|bolen)|me bolo|lo ma{1,2}tla{1,2}d(?:u|andi)|enchukondi)$`, '$1'],
   [`^(?:suno mat|sunna band (?:${performRegional})|vinadam aapandi|vinadam aapu)$`, 'stop listening'],
-  [`^(?:payment|bhugtaan|che[l]+limpu) (?:add (?:${performRegional})|jodo|jodiye|jodinch(?:u|andi))$`, 'add payment'],
+  [`^${paymentLabel} (?:add (?:${performRegional})|जोड़ो|जोड़ें|జోడించు|జోడించండి|jodo|jodiye|jodinch(?:u|andi))$`, 'add payment'],
   [`^(?:payments|bhugtaan|chellimpulu|ledger) (?:${showRegional}|${openRegional})$`, 'show payments'],
-  [`^(?:last payment|pichl[ae] payment|chivari payment) (?:undo|wapas|vaapas)(?: (?:${performRegional}|lo|lijiye))?$`, 'undo last payment'],
-  [`^(?:payment|bhugtaan|chellimpu) (.+) (?:delete (?:${performRegional})|${removeRegional})$`, 'delete payment $1'],
-  [`^payment (.+) (?:edit|change) (?:${performRegional})$`, 'edit payment $1'],
+  [`^(?:last|pichl[ae]|aakhiri|akhiri|chivari|पिछला|आखिरी|अंतिम|చివరి) ${paymentLabel} (?:undo|वापस|wapas|vaapas|వెనక్కి)(?: (?:${performRegional}|lo|lijiye|लो|लें|తీసుకోండి|తీసుకో))?$`, 'undo last payment'],
+  [`^(?:last|pichl[ae]|aakhiri|akhiri|chivari|पिछला|आखिरी|अंतिम|చివరి) ${paymentLabel} (?:delete (?:${performRegional})|${removeRegional})$`, 'delete last payment'],
+  [`^${paymentLabel} (.+) (?:delete (?:${performRegional})|${removeRegional})$`, 'delete payment $1'],
+  [`^(.+?)(?: (?:का|की|ka|ki|యొక్క))? ${paymentLabel} (?:delete (?:${performRegional})|${removeRegional})$`, 'delete payment to $1'],
+  [`^${paymentLabel} (.+?) (?:(?:edit|change) (?:${performRegional})|बदलो|बदलें|సవరించు|సవరించండి|marchandi|badlo) (.+)$`, 'edit payment $1 to $2'],
+  [`^${paymentLabel} (.+?) (?:(?:edit|change) (?:${performRegional})|बदलो|बदलें|సవరించు|సవరించండి|marchandi|badlo)$`, 'edit payment $1'],
+  [`^(.+?)(?: (?:का|की|ka|ki|యొక్క))? ${paymentLabel} (?:(?:edit|change) (?:${performRegional})|बदलो|बदलें|సవరించు|సవరించండి|marchandi|badlo)$`, 'edit payment $1'],
+  [`^(?:सभी|सारे|అన్ని|sabhi|saare|anni) (?:${paymentLabel}|payments|చెల్లింపులు|chellimpulu) (?:${removeRegional}|clear (?:${performRegional}))$`, 'clear all payments'],
   [`^(?:aaj kitna (?:kharch kiya|diya)|aaj ka total|ee ?roju enta (?:kharchu chesanu|kattanu)|ee ?roju total)$`, 'total paid today'],
-  [`^(?:cover|insurance|bima|beema) (?:${showRegional}|${openRegional}|check (?:${performRegional}))$`, 'check cover'],
+  [`^(?:कल कितना खर्च किया|kal kitna kharch kiya|నిన్న ఎంత ఖర్చు చేశాను|ninna entha kharchu chesanu)$`, 'how much did I spend yesterday'],
+  [`^(?:इस हफ्ते|इस सप्ताह|is hafte|ఈ వారం|ee vaaram) (?:कितना खर्च किया|kitna kharch kiya|ఎంత ఖర్చు చేశాను|entha kharchu chesanu|total)$`, 'how much did I spend this week'],
+  [`^(?:इस महीने|is mahine|ఈ నెల|ee nela) (?:कितना खर्च किया|kitna kharch kiya|ఎంత ఖర్చు చేశాను|entha kharchu chesanu|total)$`, 'how much did I spend this month'],
+  [`^(?:कुल भुगतान|कुल खर्च|మొత్తం చెల్లింపులు|kul bhugtan|mottam chellimpulu|payment summary)(?: (?:${showRegional}))?$`, 'payment summary'],
+  [`^(?:cover|insurance|bima|beema|कवर|बीमा|కవర్|బీమా) (?:${showRegional}|${openRegional}|check (?:${performRegional}))$`, 'check cover'],
   [`^(?:bima kitna bacha hai|beema entha migilindi|bima enta migilindi)$`, 'check cover'],
   [`^(?:bima rashi|beema mottam|total insurance)(?: is| hai| set)? (.+)$`, 'total insurance $1'],
   [`^(?:claimed amount|claim amount|dawa rashi|claim mottam) (.+)$`, 'amount claimed $1'],
   [`^(?:insurance claim|bima claim|beema claim) (.+) (?:record|add) (?:${performRegional})$`, 'record insurance claim $1'],
   [`^(?:scheme|schemes|yojana|pathakalu) (?:${showRegional}|${openRegional})$`, 'read schemes'],
   [`^(pm[ -]?jay|(?:ayushman )?vay vandana) (?:ke baare mein |gurinchi )?(?:${showRegional}|cheppandi)$`, 'read $1'],
-  [`^(?:counter(?: card)?|discharge(?: card)?|final bill|chivari bill) (?:${showRegional}|${openRegional}|check (?:${performRegional}))$`, 'open counter card'],
+  [`^(?:counter(?: card)?|discharge(?: card)?|final bill|chivari bill|काउंटर कार्ड|डिस्चार्ज कार्ड|కౌంటర్ కార్డ్|డిశ్చార్జ్ కార్డ్) (?:${showRegional}|${openRegional}|check (?:${performRegional}))$`, 'open counter card'],
   [`^(?:antim bill|aakhri bill|chivari bill) (.+)$`, 'final bill $1'],
   [`^(?:hospital ki katauti|katauti|aasupatri tagginchina mottam) (.+)$`, 'advance deducted $1'],
-  [`^(?:final bill|discharge bill|bill) scan (?:${performRegional})$`, 'scan final bill'],
+  [`^(?:final bill|discharge bill|bill|अंतिम बिल|बिल|చివరి బిల్లు|బిల్లు) (?:scan|स्कैन|స్కాన్) (?:${performRegional})$`, 'scan final bill'],
+  [`^(?:billing contacts|escalation contacts|संपर्क|సంప్రదింపు వివరాలు) (?:${showRegional})$`, 'read escalation contacts'],
   [`^(?:discharge summary )?whatsapp (?:par|pe|lo) (?:bhejo|bhejiye|bhejen|pampu|pampandi|share (?:${performRegional}))$`, 'share to whatsapp'],
   [`^(?:care(?: and meds)?|dekhbhaal|samrakshana|medicines|dawai|mandulu) (?:${showRegional}|${openRegional})$`, 'open care'],
   [`^(?:doctor(?: ke nirdesh| suchanalu| note)|doctor instructions)(?: (?:padho|padhiye|padhen|chadavandi|chaduvu|${showRegional}))?$`, 'read doctor instructions'],
   [`^(?:doctor(?: ke nirdesh| suchanalu| note)|doctor instructions) (?:clear (?:${performRegional})|${removeRegional})$`, 'clear doctor note'],
+  [`^(?:डॉक्टर के निर्देश|డాక్టర్ సూచనలు|doctor note|doctor ke nirdesh|doctor suchanalu) (?:लिखो|सहेजो|सेव करो|రాయి|రాయండి|సేవ్ చేయి|సేవ్ చేయండి|likho|raayandi|save (?:${performRegional}))[:\\s]+(.+)$`, 'doctor said $1'],
   [`^(?:doctor ne kaha|doctor chepparu|doctor suchanalu)[:\\s]+(.+)$`, 'doctor said $1'],
   [`^(?:hospital ka naam|aspataal ka naam|aasupatri peru|hospital peru) (.+)$`, 'hospital name $1'],
   [`^doctor (?:ka naam|peru) (.+)$`, 'doctor name $1'],
-  [`^care profile save (?:${performRegional})$`, 'save care profile'],
+  [`^(?:pichli jaanch|last checkup|chivari checkup) (.+)$`, 'last checkup $1'],
+  [`^(?:care profile|देखभाल प्रोफ़ाइल|సంరక్షణ వివరాలు) (?:save (?:${performRegional})|सहेजो|सहेजें|సేవ్ చేయి|సేవ్ చేయండి)$`, 'save care profile'],
   [`^(?:mandulu|medicines|dawai) (?:chadavandi|chaduvu|padho|padhiye|padhen)$`, 'read medicines'],
-  [`^(?:dawai|dava|mandu|medicine) (?:jodo|jodiye|jodinch(?:u|andi)|add (?:${performRegional})) (.+)$`, 'add medicine $1'],
+  [`^${medicineLabel} (?:jodo|jodiye|jodinch(?:u|andi)|जोड़ो|జోడించు|add (?:${performRegional})) (.+)$`, 'add medicine $1'],
+  [`^${medicineLabel} (.+?) (?:${removeRegional}|delete (?:${performRegional}))$`, 'delete medicine $1'],
+  [`^(.+?) ${medicineLabel} (?:${removeRegional}|delete (?:${performRegional}))$`, 'delete medicine $1'],
+  [`^${medicineLabel} (.+?) (?:बदलो|సవరించు|badlo|marchandi|edit (?:${performRegional}))(?: (.+))?$`, 'edit medicine $1 $2'],
   [`^(?:(?:meri|mera|naa) )?(.*(?:report|prescription|slip|scan)) (?:samjhao|samjhaiye|vivarinch(?:u|andi))$`, 'explain $1'],
   [`^(?:(?:meri|mera|naa) )?(.*(?:report|prescription|slip|scan)) (?:${showRegional}|${openRegional})$`, 'show $1'],
+  [`^((?:lab |blood )?report|prescription|रिपोर्ट|पर्ची|రిపోర్ట్|నివేదిక|ప్రిస్క్రిప్షన్) (?:scan|स्कैन|స్కాన్) (?:${performRegional})(?: (.+))?$`, 'scan $1 $2'],
+  [`^((?:lab )?report|prescription|रिपोर्ट|पर्ची|రిపోర్ట్|నివేదిక|ప్రిస్క్రిప్షన్) (?:${removeRegional}|delete (?:${performRegional}))$`, 'delete $1'],
   [`^(?:receipt|raseed|rasidu)(?: (.+?))? (?:${showRegional}|${openRegional})$`, 'show receipt $1'],
   [`^(?:camera|kaimara) (?:${openRegional}|open (?:${performRegional}))$`, 'open camera'],
   [`^(?:photo (?:lo|lijiye|teeyi|teeyandi|tiyandi)|capture (?:${performRegional}))$`, 'take photo'],
@@ -333,7 +353,7 @@ const commandsInRomanScript = [
 ].map(([pattern, command]) => [new RegExp(pattern, 'iu'), command])
 
 function normalizeCommand(text) {
-  for (const [pattern, command] of commandsInRomanScript) {
+  for (const [pattern, command] of regionalCommands) {
     if (!pattern.test(text)) continue
     const rewritten = text.replace(pattern, command).trim()
     return rewritten === 'new case named' ? 'new case' : rewritten
@@ -474,7 +494,7 @@ export function speechAction(raw, { camera = null, pending = false, editingPayme
   // A save request bundled with a new payment is part of the draft, not a reply to its readback.
   let payment = text.replace(/(?:[,;]\s*|\s+and\s+|\s+और\s+|\s+మరియు\s+)(?:save(?: it)?|confirm|सहेजें|पुष्टि करें|సేవ్ చేయండి|నిర్ధారించండి)$/iu, '')
     .replace(/^(?:log|record)\s+/iu, '')
-  const hinglish = payment.match(/^(?:(?:maine|मैंने)\s+)?(?:(kal|aaj|कल|आज)\s+)?(.+?)\s+(?:ko|को)\s+(?:diya|diye|chukaya|दिया|दिए|चुकाए)$/iu)
+  const hinglish = payment.match(/^(?:(?:maine|मैंने|nenu|నేను)\s+)?(?:(kal|aaj|कल|आज|ninna|నిన్న)\s+)?(.+?)(?:\s+(?:ko|को|ki|ku|కి|కు)|కి|కు)\s+(?:diya|diye|chukaya|दिया|दिए|चुकाए|kattanu|kattam|ichanu|icchanu|chellinchanu|కట్టాను|ఇచ్చాను|చెల్లించాను)$/iu)
   if (hinglish) {
     const words = hinglish[2].split(/\s+/u)
     for (let split = words.length - 1; split > 0; split -= 1) {
@@ -482,7 +502,7 @@ export function speechAction(raw, { camera = null, pending = false, editingPayme
       if (!(amount > 0)) continue
       const recipient = careName(words.slice(split).join(' '))
       return { action: 'payment', amount, receipt: '', recipient, category: detectCategory(recipient),
-        ...(/^(?:kal|कल)$/iu.test(hinglish[1] ?? '') && { dayOffset: -1 }) }
+        ...(/^(?:kal|कल|ninna|నిన్న)$/iu.test(hinglish[1] ?? '') && { dayOffset: -1 }) }
     }
   }
   const tenglish = payment.match(/^(?:nenu\s+)?(.+?)(?:\s+(?:ki|ku)|కి|కు)\s+(.+?)\s+(?:kattanu|kattam|ichanu|icchanu|chellinchanu|కట్టాను|ఇచ్చాను|చెల్లించాను)$/iu)

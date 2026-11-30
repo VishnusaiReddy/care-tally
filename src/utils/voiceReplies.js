@@ -1,4 +1,4 @@
-const explicitYes = /^(?:yes|हाँ|हां|h(?:aa|a)n?|haan ji|అవును|avunu|aunu)$/u
+const explicitYes = /^(?:yes|हाँ|हां|h(?:aa|a)n?(?: ji)?|అవును|अవును|avunu|aunu)$/u
 const yes = /^(?:yeah|yep|yup|confirm|ok|okay|go ahead|theek hai|thik hai|సరే|sare|sare nandi)$/u
 const no = /^(?:no|nope|nah|(?:cancel|stop)(?:\s+(?:it|(?:the\s+)?(?:payment|camera|deletion|assistant|scan|upload|edit)))?|close(?: (?:the )?(?:camera|photo|receipt|dialog|modal|preview|keypad|explanation|alert|case menu))?|dismiss(?: (?:the )?alert)?|no thanks|(?:no\s+)?don'?t(?: (?:save|delete|wipe|upload|send)(?: it)?)?|wrong|नहीं|ना|रद्द(?: करें)?|रुको|बंद करें|अलर्ट हटाएँ|nahin?|naheen|nahi ji|naa|mat karo|band karo|radd karo|వద్దు|కాదు|రద్దు చేయండి|ఆపు|మూసివేయండి|హెచ్చరికను మూసివేయండి|vaddu|vaddhu|oddu|voddu|kaadu|kadu|aapu|aapandi|raddu cheyandi|moos[iu]veyandi)$/u
 const paymentYes = /^(?:yes save(?: it)?|save(?: it)?|सहेजें|पुष्टि करें|सेव करें|save kar(?:o|en| do| dijiye)|సేవ్ చేయండి|నిర్ధారించండి|save chey(?:andi|yi|yandi)|save ch[eé]y)$/u
@@ -40,7 +40,7 @@ export function confirmationReply(raw, context) {
   if (context === 'payment') {
     if (confirmed || paymentYes.test(reply)) return 'confirmPayment'
     if (no.test(reply)) return 'cancelValue'
-    if (/^(?:know|edit(?: (?:the )?payment)?|एडिट|बदलें|ఎడిట్|మార్చండి)$/u.test(reply)) return 'editPayment'
+    if (/^(?:know|edit(?: (?:the )?payment)?|एडिट|बदलें|बदलो|सुधारो|badlo|badal do|edit karo|ఎడిట్|మార్చండి|మార్చు|సవరించు|marchandi|marchu|edit cheyandi)$/u.test(reply)) return 'editPayment'
   }
   if (context === 'value') {
     if (confirmed || paymentYes.test(reply)) return 'confirmValue'
