@@ -416,16 +416,52 @@ export default function App() {
 
   async function resolveCareVoice(heard) {
     const caseId = stateRef.current.active
+    const current = activeStay()
     const controller = new AbortController()
     careVoiceRequest.current = controller
+    const caseContext = current ? {
+      hospitalName: latestHospital(current),
+      totalLogged: sumAdvances(current.entries),
+      insured: current.insured,
+      claimed: current.claimed,
+      finalBill: current.finalBill,
+      deducted: current.deducted,
+      entries: current.entries.map(({ amount, recipient, category, funding, time, receipt }) => ({ amount, recipient, category, funding, time, receipt })),
+      medicines: (current.medicines ?? []).map(({ name, dosage, tabletsTotal, perDay }) => ({ name, dosage, tabletsTotal, perDay })),
+      documents: (current.documents ?? []).map(({ id, type, title, time }) => ({ id, type, title, time })),
+    } : null
     try {
       const result = await fetch('/api/voice-intent', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: heard, language: state.language }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]),
+        body: JSON.stringify({ text: heard, language: state.language, caseContext }),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
       })
       const { intent } = result.ok ? await result.json() : {}
       if (controller.signal.aborted || stateRef.current.active !== caseId) return
+      if (intent?.action === 'navigateTab' && intent.tab) {
+        changeTab(intent.tab)
+        return announce(intent.tab, { message: intent.spokenReply })
+      }
+      if (intent?.action === 'showDocument') {
+        changeTab('care')
+        const q = (intent.documentQuery || '').toLowerCase()
+        const doc = (current.documents ?? []).findLast((d) =>
+          (d.title || '').toLowerCase().includes(q) || (d.type || '').toLowerCase().includes(q)
+        ) ?? (current.documents ?? []).at(-1)
+        if (doc) setModal({ type: 'photo', photo: doc.photo, title: doc.type })
+        return announce('care', { message: intent.spokenReply || (doc ? doc.title : t('documentNotFound')) })
+      }
+      if (intent?.action === 'paymentDraft' && intent.amount > 0) {
+        return stageSpokenPayment({
+          amount: intent.amount,
+          recipient: intent.recipient,
+          category: intent.category,
+          funding: intent.funding,
+        })
+      }
+      if (intent?.action === 'answerQuery' && intent.spokenReply) {
+        return announce('total', { message: intent.spokenReply })
+      }
       if (isCareVoiceIntent(intent)) return applyCareVoice(intent)
     } catch {
       if (controller.signal.aborted || stateRef.current.active !== caseId) return
@@ -743,7 +779,7 @@ export default function App() {
       return
     }
     if (!command) {
-      if (view === 'care' && careGemini && !modal && !pendingRef.current) return resolveCareVoice(heard)
+      if (!modal && !pendingRef.current) return resolveCareVoice(heard)
       return setNotice({ key: 'tryAgain' })
     }
     if (modal) setVoiceModal(null)
