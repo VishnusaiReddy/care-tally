@@ -352,26 +352,31 @@ describe('continuous Web Speech loop', () => {
     loop.dispose()
   })
 
-  it('waits for microphone shutdown before TTS and restarts the same instance after 250ms', () => {
+  it('keeps the mic open for interim barge-in and ignores the consumed final transcript', () => {
     vi.useFakeTimers()
     try {
-      const { recognition, synthesis, onStatus, loop } = voiceHarness()
+      const { recognition, synthesis, onStatus, onHeard, loop, result } = voiceHarness()
+      onHeard.mockImplementation((text) => {
+        if (text === 'No') {
+          loop.interrupt()
+          return true
+        }
+      })
       loop.start()
       recognition.onstart()
       loop.speak('Say Yes to save, or No to edit.')
       expect(onStatus).toHaveBeenLastCalledWith({ status: 'speaking', assistantActive: true })
-      expect(recognition.abort).toHaveBeenCalledOnce()
-      expect(synthesis.speak).not.toHaveBeenCalled()
-      recognition.onend()
+      expect(recognition.abort).not.toHaveBeenCalled()
       const [utterance] = synthesis.speak.mock.calls[0]
       expect(utterance.text).toContain('Say Yes')
-      vi.advanceTimersByTime(2000)
-      expect(recognition.start).toHaveBeenCalledOnce()
+      recognition.onresult({ results: [result('No', false)] })
+      expect(onHeard).toHaveBeenCalledWith('No', false, true)
+      expect(synthesis.cancel).toHaveBeenCalledOnce()
+      expect(onStatus).toHaveBeenLastCalledWith({ status: 'listening', assistantActive: true })
+      recognition.onresult({ results: [result('No', true)] })
+      expect(onHeard).toHaveBeenCalledOnce()
       utterance.onend()
-      vi.advanceTimersByTime(249)
       expect(recognition.start).toHaveBeenCalledOnce()
-      vi.advanceTimersByTime(1)
-      expect(recognition.start).toHaveBeenCalledTimes(2)
       loop.dispose()
     } finally {
       vi.useRealTimers()

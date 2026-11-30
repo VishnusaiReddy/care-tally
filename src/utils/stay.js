@@ -1,5 +1,6 @@
 import { translator } from '../i18n'
 import { careProfileFields, sampleCareProfile } from './care'
+import { detectCategory, stripCategoryTerms } from './categories'
 import { isUnverified, normalizeDigits, remainingCover, sumAdvances } from './reconcile'
 
 export const STORAGE_KEY = 'care-tally.v1'
@@ -144,9 +145,23 @@ export function removeActivePayments(state, caseId, ids) {
   }
 }
 
-export function findDeleteMatches(entries, { number, amount }) {
-  return entries.flatMap((entry, index) => (number === undefined ? entry.amount === amount : number === index + 1)
-    ? [{ entry, number: index + 1 }] : [])
+export function findDeleteMatches(entries, { number, amount, recipient }) {
+  const query = paymentLookupText(recipient)
+  return entries.flatMap((entry, index) => {
+    const matches = number !== undefined ? number === index + 1
+      : (amount !== undefined || query) && (amount === undefined || entry.amount === amount)
+        && (!query || paymentMatches(entry, query))
+    return matches ? [{ entry, number: index + 1 }] : []
+  })
+}
+
+export const paymentLookupText = (value) => String(value ?? '').normalize('NFC').trim().toLowerCase()
+
+export function paymentMatches(entry, query) {
+  const category = entry.category ?? 'hospital'
+  return [entry.recipient, entry.hospitalName, category, entry.name, entry.receipt]
+    .some((value) => paymentLookupText(value).includes(query))
+    || (detectCategory(query) === category && !stripCategoryTerms(query))
 }
 
 export function dischargeGapText(gap, t, entries) {

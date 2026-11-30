@@ -7,13 +7,14 @@ const prompts = {
   opening: 'cameraOpening', live: 'cameraReady', preview: 'cameraPreview', unavailable: 'cameraUnavailable',
 }
 
-export default function ReceiptCamera({ ref, t, target, transcript, onClose, onPrompt, onUpload, onPhotoReady, documentType }) {
+export default function ReceiptCamera({ ref, t, target, transcript, onClose, onPrompt, onUpload, onPhotoReady, documentType, billScan }) {
   const [state, setState] = useState({ phase: 'opening' })
   const [error, setError] = useState(null)
   const current = useRef(state)
   const stream = useRef(null)
   const video = useRef(null)
   const request = useRef(0)
+  const fileInput = useRef(null)
 
   function phasePrompt(phase) {
     return documentType && phase !== 'opening' ? `${prompts[phase]}Document` : prompts[phase]
@@ -103,12 +104,18 @@ export default function ReceiptCamera({ ref, t, target, transcript, onClose, onP
   useImperativeHandle(ref, () => ({
     phase: () => current.current.phase,
     capture, retake, upload,
+    choosePhoto: () => {
+      if (!fileInput.current) return false
+      if (navigator.userActivation && !navigator.userActivation.isActive) return false
+      fileInput.current.click()
+      return true
+    },
     hint: () => onPrompt(phasePrompt(current.current.phase)),
   }))
 
   const { phase, image } = state
-  return <Modal title={t(documentType ?? 'camera')} t={t} onClose={onClose}>
-    {!documentType && <p className="camera-target">{onPhotoReady ? t('cameraChooseAfter') : target ? t('photoTarget', { amount: money.format(target.amount) }) : t('noPhotoTarget')}
+  return <Modal title={t(billScan ? 'scan' : documentType ?? 'camera')} t={t} onClose={onClose}>
+    {!documentType && !billScan && <p className="camera-target">{onPhotoReady ? t('cameraChooseAfter') : target ? t('photoTarget', { amount: money.format(target.amount) }) : t('noPhotoTarget')}
       {target?.receipt && <span className="numeric"> · {target.receipt}</span>}
     </p>}
     {transcript && <p className="live-prompt">{transcript}</p>}
@@ -124,10 +131,10 @@ export default function ReceiptCamera({ ref, t, target, transcript, onClose, onP
         <button className="action" type="button" onClick={retake}><RotateCcw size={18} aria-hidden="true" />{t('retake')}</button>
         <button className="action solid" type="button" onClick={upload}><Upload size={18} aria-hidden="true" />{t('upload')}</button>
       </>}
-      {phase === 'unavailable' && <>
+      {phase === 'unavailable' &&
         <button className="action" type="button" onClick={retake}><RotateCcw size={18} aria-hidden="true" />{t('retake')}</button>
-        <PhotoInput className="action solid" label={t('choosePhoto')} onFile={prepareFile} />
-      </>}
+      }
+      {phase !== 'preview' && <PhotoInput inputRef={fileInput} className="action" label={t('choosePhoto')} onFile={prepareFile} />}
     </div>
   </Modal>
 }

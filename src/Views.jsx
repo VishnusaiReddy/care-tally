@@ -17,20 +17,21 @@ function paymentDestination(entry, t) {
   return `${t('recipient')}: ${entry.recipient}${entry.hospitalName ? ` — ${entry.hospitalName}` : ''}`
 }
 
-export function Payments({ stay, total, t, openPad, attach, photoBusy, undoPayment, openCamera, deletePayment, clearPayments, viewPhoto, explainReceipt }) {
-  const missing = stay.entries.filter(isUnverified).length
+export function Payments({ stay, total, shownPayments = stay.entries, onClearFilter, t, openPad, attach, photoBusy, undoPayment, openCamera, deletePayment, clearPayments, viewPhoto, explainReceipt }) {
+  const missing = shownPayments.filter(isUnverified).length
   return (
     <div className="view-stack">
       <section className="advance-total" aria-label={t('total')}>
         <div>
           <h2>{t('total')}</h2>
-          <p className="hero-number">{money.format(total)}</p>
+          <p className="hero-number">{money.format(onClearFilter ? sumAdvances(shownPayments) : total)}</p>
         </div>
-        <div className="entry-count"><strong>{String(stay.entries.length).padStart(2, '0')}</strong><span>{t('entries')}</span></div>
+        <div className="entry-count"><strong>{String(shownPayments.length).padStart(2, '0')}</strong><span>{t('entries')}</span></div>
       </section>
       <section aria-labelledby="payment-heading" className="payment-log">
         <div className="section-heading">
           <h2 id="payment-heading">{t('history')}</h2>
+          {onClearFilter && <button className="utility" type="button" onClick={onClearFilter}>{t('showAllPayments')}</button>}
           {missing > 0 && <span className="missing-count"><span className="numeric">{missing}</span> {t('proof')}</span>}
           {stay.entries.length > 0 && <button className="utility" type="button" onClick={undoPayment}>{t('undoPayment')}</button>}
         </div>
@@ -41,11 +42,11 @@ export function Payments({ stay, total, t, openPad, attach, photoBusy, undoPayme
             <button className="action add-empty" onClick={openPad}><Plus size={17} aria-hidden="true" />{t('addPayment')}</button>
           </div>
         ) : (
-          <ol className="receipt-list">
-            {stay.entries.map((entry, index) => (
+          shownPayments.length === 0 ? <p>{t('noMatchingPayments')}</p> : <ol className="receipt-list">
+            {shownPayments.map((entry) => (
               <li className="payment-slip" key={entry.id}>
                 <div className="slip-top">
-                  <span className="slip-index numeric">{String(index + 1).padStart(2, '0')}</span>
+                  <span className="slip-index numeric">{String(stay.entries.indexOf(entry) + 1).padStart(2, '0')}</span>
                   <div><h3>{categoryLabel(entry.category, t)}</h3><time dateTime={entry.time}>{timestamp(entry.time)}</time></div>
                   <div className="slip-tags">
                     <strong className="numeric slip-amount">{money.format(entry.amount)}</strong>
@@ -167,7 +168,7 @@ const fundingBreakdownLabels = {
   scheme: 'fundingBreakdownScheme', unknown: 'fundingBreakdownUnknown',
 }
 
-export function Counter({ stay, t, updateField, openPad, scan, scanning }) {
+export function dischargeSummary(stay, t) {
   const total = sumAdvances(stay.entries)
   const hospital = latestHospital(stay)
   const sources = Object.entries(fundingBreakdown(stay.entries)).filter(([, amount]) => amount !== 0)
@@ -193,7 +194,15 @@ export function Counter({ stay, t, updateField, openPad, scan, scanning }) {
       entry.receipt && `${t('receiptRef')} ${entry.receipt}`, isUnverified(entry) && 'UNVERIFIED'].filter(Boolean).join(' · ')),
     '', ...contacts,
   ].join('\n')
+  return { hospital, rows, gap, result, message, contacts, funding, shareUrl: `https://wa.me/?text=${encodeURIComponent(exported)}` }
+}
 
+export function dischargeShareUrl(stay, t) {
+  return dischargeSummary(stay, t).shareUrl
+}
+
+export function Counter({ stay, t, updateField, openPad, scan, scanning }) {
+  const { hospital, rows, gap, result, message, contacts, funding, shareUrl } = dischargeSummary(stay, t)
   return (
     <div className="view-stack">
       <section className="panel">
@@ -236,7 +245,7 @@ export function Counter({ stay, t, updateField, openPad, scan, scanning }) {
         <h3>{t('contacts')}</h3>
         <ul className="contact-list"><li>{contacts[0]}</li><li>{contacts[1]}</li><li><a href="tel:14555">{t('helpline')} <span className="numeric">14555</span></a></li></ul>
       </section>
-      <a className="action solid" href={`https://wa.me/?text=${encodeURIComponent(exported)}`} target="_blank" rel="noreferrer">
+      <a className="action solid" href={shareUrl} target="_blank" rel="noreferrer">
         <Send size={18} aria-hidden="true" />{t('share')}
       </a>
     </div>

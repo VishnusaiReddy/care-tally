@@ -3,13 +3,17 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import App from './App'
-import { makeStay, STORAGE_KEY } from './utils/stay'
+import { translator } from './i18n'
+import { makeSample, makeStay, STORAGE_KEY } from './utils/stay'
 
 vi.mock('./utils/stay', async (importOriginal) => ({
   ...await importOriginal(),
   receiptPhoto: async () => 'data:image/jpeg;base64,photo',
 }))
-vi.mock('./utils/ocr', () => ({ readPhotoText: async () => 'City Lab\nHemoglobin 12 g/dL\nWBC 6200 cells/uL' }))
+vi.mock('./utils/ocr', () => ({
+  readPhotoText: async () => 'City Lab\nHemoglobin 12 g/dL\nWBC 6200 cells/uL',
+  scanBill: async () => ({ finalBill: '58500', deducted: '12000' }),
+}))
 
 let root
 let recognition
@@ -178,7 +182,7 @@ it('guides an amount-only voice payment through each question before asking for 
     speak(answer)
   }
   expect(document.querySelector('dialog[open]')).toBeNull()
-  expect(document.querySelector('.stage-review').textContent).toContain('Say Yes to save, or No to edit.')
+  expect(document.querySelector('.stage-review').textContent).toContain('Say Yes to save, Edit to change, or No to cancel.')
   expect(savedEntries()).toEqual([])
   speak('Yes')
   expect(savedEntries()).toMatchObject([{
@@ -223,11 +227,11 @@ it('uses the existing edit and delete confirmation flows for voice commands', ()
   clickButton('Mic', document.querySelector('.thumb-dock'))
   speak('567 rs')
   expect(document.querySelector('#payment-amount').value).toBe('567')
-  for (let step = 0; step < 5; step += 1) speak('Skip')
+  for (const skip of ['Skip', 'Next', 'Pass', 'Leave it', 'None']) speak(skip)
   expect(document.querySelector('.stage-review').textContent).toContain('Paid to: Billing')
   expect(document.querySelector('.stage-review').textContent).toContain('Funding source: Own money')
   expect(document.querySelector('.stage-review').textContent).not.toMatch(/Hospital:|Patient or payee:|Receipt number:/u)
-  speak('No')
+  speak('Edit')
   expect(document.querySelector('#payment-amount').value).toBe('567')
   clickButton('Review payment', document.querySelector('dialog[open]'))
   speak('yes')
@@ -248,7 +252,7 @@ it('uses the existing edit and delete confirmation flows for voice commands', ()
   expect(savedEntries()).toEqual([])
 })
 
-it('cancels Delete payment when onresult supplies a bare No transcript', () => {
+it('cancels Delete payment when onresult supplies a bare No transcript', async () => {
   renderApp()
   clickButton('Load Sample Stay')
   clickButton('Mic', document.querySelector('.thumb-dock'))
@@ -261,11 +265,11 @@ it('cancels Delete payment when onresult supplies a bare No transcript', () => {
   expect(document.querySelector('dialog[open]')).toBeNull()
   expect(document.querySelector('.live-card .live-prompt').textContent).toBe('Deletion cancelled.')
   expect(savedEntries()).toEqual(original)
-  speak('Yes')
+  await act(async () => speak('Yes'))
   expect(savedEntries()).toEqual(original)
 })
 
-it.each(['deletion', 'preview'])('handles a final No during the spoken %s prompt', (flow) => {
+it.each(['deletion', 'preview'])('handles an interim No during the spoken %s prompt', (flow) => {
   vi.useFakeTimers()
   try {
     const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }
@@ -279,13 +283,17 @@ it.each(['deletion', 'preview'])('handles a final No during the spoken %s prompt
     expect(document.querySelector('.voice-status').textContent).toBe('Speaking…')
     speak('Yes')
     expect(savedEntries()).toEqual(original)
-    speak('No')
+    recognition.results.push(Object.assign([{ transcript: 'No' }], { isFinal: false }))
+    act(() => recognition.onresult({ results: recognition.results }))
+    expect(speech.cancel).toHaveBeenCalled()
+    expect(document.querySelector('dialog[open]')).toBeNull()
 
     if (flow === 'deletion') {
       expect(document.querySelector('dialog[open]')).toBeNull()
       expect(document.querySelector('.live-card .live-prompt').textContent).toBe('Deletion cancelled.')
     } else {
-      expect(document.querySelector('dialog[open] #payment-amount').value).toBe('5000')
+      expect(document.querySelector('.stage-review')).toBeNull()
+      expect(document.querySelector('.live-card .live-prompt').textContent).toBe(translator('en')('notSaved'))
     }
     expect(savedEntries()).toEqual(original)
     const [utterance] = speech.speak.mock.lastCall
@@ -299,7 +307,7 @@ it.each(['deletion', 'preview'])('handles a final No during the spoken %s prompt
   }
 })
 
-const negativeReplies = ['No', 'no.', 'NO!', 'know', 'nope', 'nah', 'cancel', 'dont', "don't", 'don’t', 'नहीं', 'ना', 'रद्द', 'వద్దు', 'కాదు']
+const negativeReplies = ['No', 'no.', 'NO!', 'nope', 'nah', 'cancel', 'stop', 'wrong', 'dont', "don't", 'don’t', 'नहीं', 'ना', 'रद्द', 'వద్దు', 'కాదు']
 
 it.each(negativeReplies)('cancels a pending payment deletion on %s without stopping the mic', (reply) => {
   renderApp()
@@ -313,12 +321,25 @@ it.each(negativeReplies)('cancels a pending payment deletion on %s without stopp
   expect(document.querySelector('.live-card [role="status"]').textContent).toBe('Listening…')
 })
 
-it.each([...negativeReplies, 'edit'])('reopens the populated payment preview on %s', (reply) => {
+it.each(negativeReplies)('rejects a staged payment on %s without stopping the mic', (reply) => {
   renderApp(makeStay('test', 'case', 1))
   clickButton('Mic', document.querySelector('.thumb-dock'))
   speak('paid 2000 at Apollo pharmacy for Kiran receipt 7777 insurance')
   expect(document.querySelector('.stage-review')).not.toBeNull()
   speak(reply)
+  expect(document.querySelector('.stage-review')).toBeNull()
+  expect(document.querySelector('dialog[open]')).toBeNull()
+  expect(document.querySelector('.live-card .live-prompt').textContent).toBe(translator('en')('notSaved'))
+  expect(document.querySelector('.voice-status').textContent).toBe(translator('en')('listening'))
+  expect(savedEntries()).toEqual([])
+})
+
+it('reopens the populated payment preview on Edit', () => {
+  renderApp(makeStay('test', 'case', 1))
+  clickButton('Mic', document.querySelector('.thumb-dock'))
+  speak('paid 2000 at Apollo pharmacy for Kiran receipt 7777 insurance')
+  expect(document.querySelector('.stage-review')).not.toBeNull()
+  speak('Edit')
   const dialog = document.querySelector('dialog[open]')
   expect(dialog.querySelector('h2').textContent).toBe('Add a payment')
   expect(dialog.querySelector('#payment-amount').value).toBe('2000')
@@ -330,21 +351,16 @@ it.each([...negativeReplies, 'edit'])('reopens the populated payment preview on 
   expect(savedEntries()).toEqual([])
 })
 
-it('suppresses an interim No and matches the delete modal No button feedback', () => {
+it('uses the delete button cancellation feedback immediately on an interim No', () => {
   vi.useFakeTimers()
   try {
     renderApp()
     clickButton('Mic', document.querySelector('.thumb-dock'))
     speak('delete payment 1')
-    const dialog = document.querySelector('dialog[open]')
     const headline = document.querySelector('.live-card .live-prompt')
-    const prompt = headline.textContent
     recognition.results.push(Object.assign([{ transcript: 'NO' }], { isFinal: false }))
     act(() => recognition.onresult({ results: recognition.results }))
-    expect(headline.textContent).toBe(prompt)
-    expect(dialog.open).toBe(true)
-    recognition.results.pop()
-    clickButton('No', dialog)
+    expect(document.querySelector('dialog[open]')).toBeNull()
     expect(headline.textContent).toBe('Deletion cancelled.')
     act(() => vi.advanceTimersByTime(3500))
     expect(headline.textContent).toBe('What would you like to log?')
@@ -376,9 +392,11 @@ it('gives each new feedback message 3.5 seconds then restores the localized prom
     clickButton('Mic', document.querySelector('.thumb-dock'))
     const headline = document.querySelector('.live-card .live-prompt')
     speak('delete last report')
+    speak('yes')
     expect(headline.textContent).toBe('Document deleted.')
     act(() => vi.advanceTimersByTime(3000))
     speak('delete last report')
+    speak('yes')
     act(() => vi.advanceTimersByTime(3499))
     expect(headline.textContent).toBe('Document deleted.')
     act(() => vi.advanceTimersByTime(1))
@@ -401,7 +419,7 @@ it('leaves the payment confirmation headline visible when an earlier feedback ti
     speak('Paid 5000 at billing receipt 7777')
     act(() => vi.advanceTimersByTime(4000))
     expect(headline.textContent).toBe('Add a payment · ₹5,000')
-    expect(document.querySelector('.stage-review').textContent).toContain('Say Yes to save, or No to edit.')
+    expect(document.querySelector('.stage-review').textContent).toContain('Say Yes to save, Edit to change, or No to cancel.')
   } finally {
     vi.useRealTimers()
   }
@@ -412,6 +430,27 @@ async function selectCameraPhoto() {
   Object.defineProperty(input, 'files', { value: [new File(['photo'], 'receipt.jpg', { type: 'image/jpeg' })] })
   await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
 }
+
+it('reviews, edits, cancels and applies the camera bill scan by voice', async () => {
+  renderApp(makeStay('test', 'case', 1))
+  clickButton('Mic', document.querySelector('.thumb-dock'))
+  speak('Scan final bill')
+  await selectCameraPhoto()
+  await act(async () => speak('Upload'))
+  expect(document.querySelector('#ocr-final').value).toBe('58500')
+  speak('Final bill is 60000')
+  expect(document.querySelector('#ocr-final').value).toBe('60000')
+  speak('Cancel')
+  expect(document.querySelector('dialog[open]')).toBeNull()
+  expect(document.querySelector('#finalBill').value).toBe('')
+  speak('Scan final bill')
+  await selectCameraPhoto()
+  await act(async () => speak('Upload'))
+  speak('Use amounts')
+  expect(document.querySelector('dialog[open]')).toBeNull()
+  expect(document.querySelector('#finalBill').value).toBe('58500')
+  expect(document.querySelector('#deducted').value).toBe('12000')
+})
 
 it.each(['tap', 'voice'])('assigns the photo to the selected numbered payment by %s', async (method) => {
   renderApp()
@@ -543,6 +582,11 @@ it('edits and deletes saved medicine cards through inline controls and voice', (
   speak('edit medicine Minoxidil 5% to 60 tablets 3 per day')
   expect(saved()[0]).toMatchObject({ tabletsTotal: 60, perDay: 3 })
   speak('delete medicine Minoxidil 5%')
+  expect(saved()).toHaveLength(1)
+  speak('No')
+  expect(saved()).toHaveLength(1)
+  speak('delete medicine Minoxidil 5%')
+  speak('Yes')
   expect(saved()).toEqual([])
   speak('add medicine Example 30 tablets 2 per day')
   act(() => document.querySelector('#stay-view [aria-label="Delete Example"]').click())
@@ -568,6 +612,7 @@ it('labels, renames, and deletes a saved document by voice and inline', async ()
   clickButton('Save', card)
   expect(saved()).toEqual([{ ...original, title: 'Skin follow-up' }])
   speak('delete last prescription')
+  speak('yes')
   expect(saved()).toEqual([])
 })
 
@@ -583,6 +628,66 @@ it('uses configured Gemini for an unmatched Care phrase and applies the scoped i
   expect(document.querySelector('#stay-view input[name="hospitalName"]').value).toBe('Apollo')
   speak('save care profile')
   expect(document.querySelector('#stay-view .payment-slip').textContent).toContain('Hospital: Apollo')
+})
+
+it('speaks navigation, the matching prescription, the local total, and a custom Gemini reply', async () => {
+  vi.useFakeTimers()
+  try {
+    const spokenReply = 'You spent ₹15,800 on this case.'
+    const request = vi.fn(async (path, options) => {
+      if (path === '/api/capabilities') return Response.json({ gemini: true })
+      const { text } = JSON.parse(options.body)
+      return Response.json({ intent: text.includes('pull up')
+        ? { action: 'showDocument', documentQuery: 'Hair prescription', spokenReply: 'Opening your hair prescription.' }
+        : { action: 'answerQuery', spokenReply } })
+    })
+    const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }
+    vi.stubGlobal('fetch', request)
+    vi.stubGlobal('speechSynthesis', speech)
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text } })
+    const photo = 'data:image/jpeg;base64,aGFpcg=='
+    renderApp({ ...makeSample(translator('en')), documents: [
+      { id: 'hair', type: 'prescription', title: 'Hair prescription', photo, time: '2026-11-27T06:10:00Z' },
+      { id: 'skin', type: 'prescription', title: 'Hair and skin prescription', photo: 'data:image/jpeg;base64,c2tpbg==', time: '2026-11-28T08:50:00Z' },
+    ] })
+    clickButton('Mic', document.querySelector('.thumb-dock'))
+    const headline = () => document.querySelector('.live-card .live-prompt').textContent
+    const expectSpoken = (text) => {
+      const [utterance] = speech.speak.mock.lastCall
+      expect(utterance.text).toBe(text)
+      act(() => {
+        utterance.onend()
+        vi.advanceTimersByTime(250)
+      })
+    }
+
+    await act(async () => speak('open care'))
+    expect(document.querySelector('.segments [aria-pressed="true"]').textContent).toBe('Care & Meds')
+    expectSpoken('Care & Meds')
+    speak('open my hair prescription')
+    const dialog = document.querySelector('dialog[open]')
+    expect(dialog.querySelector('img').getAttribute('src')).toBe(photo)
+    expectSpoken('Hair prescription')
+    act(() => dialog.querySelector('[aria-label="Close"]').click())
+    speak('how much did I spend?')
+    expect(headline()).toBe('Total paid · ₹15,800')
+    expectSpoken('Total paid. ₹15,800')
+    expect(request.mock.calls.map(([path]) => path)).not.toContain('/api/voice-intent')
+
+    await act(async () => speak('could you pull up my hair prescription?'))
+    const reopened = document.querySelector('dialog[open]')
+    expect(reopened.querySelector('img').getAttribute('src')).toBe(photo)
+    expectSpoken('Opening your hair prescription.')
+    act(() => reopened.querySelector('[aria-label="Close"]').click())
+    await act(async () => speak('what does this case say I spent altogether?'))
+    expect(request).toHaveBeenCalledWith('/api/voice-intent', expect.objectContaining({ method: 'POST' }))
+    expect(headline()).toBe(spokenReply)
+    expectSpoken(spokenReply)
+    expect(document.querySelector('dialog[open]')).toBeNull()
+    expect(savedEntries()).toHaveLength(3)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('migrates the old profile, appends a voice profile and edits or deletes one card at a time', () => {

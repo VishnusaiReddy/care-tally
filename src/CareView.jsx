@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from 'react'
 import { Camera, FileText, Pencil, Trash2, Volume2 } from 'lucide-react'
 import { Modal, PhotoInput } from './ui'
 import { careName, careProfileFields, careSpecialties, documentLines, medicineRunway, prepareMedicine } from './utils/care'
@@ -61,25 +61,48 @@ function ItemActions({ t, name, onEdit, onDelete }) {
   </>
 }
 
-function MedicineCard({ medicine, t, now, speak, gemini, language, editing, onEdit, onSave, onDelete, onNotice }) {
+function MedicineCard({ medicine, t, now, speak, gemini, language, editing, onEdit, onSave, onDelete, onNotice, reminderControls }) {
   const { days, courseComplete, refill } = medicineRunway(medicine, now)
   const dose = medicine.dosage || t('dailyDose', { count: medicine.perDay })
   const reminder = t('medicineReminder', { name: medicine.name, dose })
   const [loading, setLoading] = useState(false)
   const [audioSource, setAudioSource] = useState(null)
+  const audio = useRef(null)
+  const request = useRef(null)
 
   async function enhancedReminder() {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     setLoading(true)
     try {
-      const { audio } = await optionalEnhancement('/api/speak', { text: reminder, language }, AbortSignal.timeout(17_000))
-      if (!audio) return speak(reminder)
-      setAudioSource(`data:audio/wav;base64,${audio}`)
+      const result = await optionalEnhancement('/api/speak', { text: reminder, language },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(17_000)]))
+      if (controller.signal.aborted) return
+      if (!result.audio) return speak(reminder)
+      setAudioSource(`data:audio/wav;base64,${result.audio}`)
     } catch {
-      speak(reminder)
+      if (!controller.signal.aborted) speak(reminder)
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) setLoading(false)
     }
   }
+
+  const readReminder = useEffectEvent((enhance) => enhance && gemini ? enhancedReminder() : speak(reminder))
+  const stopReminder = useEffectEvent(() => {
+    request.current?.abort()
+    audio.current?.pause()
+    setAudioSource(null)
+    setLoading(false)
+  })
+  useEffect(() => {
+    const controls = reminderControls.current
+    controls.set(medicine.id, { read: readReminder, stop: stopReminder })
+    return () => {
+      controls.delete(medicine.id)
+      request.current?.abort()
+    }
+  }, [medicine.id, reminderControls, language])
 
   return <li className="payment-slip dialog-form">
     <div>
@@ -96,12 +119,19 @@ function MedicineCard({ medicine, t, now, speak, gemini, language, editing, onEd
       {gemini && <button className="small-action" type="button" onClick={enhancedReminder} disabled={loading}>{t('geminiVoice')}</button>}
       <ItemActions t={t} name={medicine.name} onEdit={() => onEdit(medicine.id)} onDelete={onDelete} />
     </div>
-    {audioSource && <audio className="w-full" controls autoPlay src={audioSource} aria-label={t('geminiVoice')} />}
+    {audioSource && <audio ref={audio} className="w-full" controls autoPlay src={audioSource} aria-label={t('geminiVoice')} />}
   </li>
 }
 
-function DoctorNote({ note, t, onSave }) {
+function DoctorNote({ note, version, t, onSave }) {
+  const [draft, setDraft] = useState(note ?? '')
   const [saveFailed, setSaveFailed] = useState(false)
+  const [saved, setSaved] = useState({ note, version })
+  if (saved.note !== note || saved.version !== version) {
+    setSaved({ note, version })
+    setDraft(note ?? '')
+    setSaveFailed(false)
+  }
 
   return <section className="panel" aria-labelledby="doctor-note-heading">
     <h2 id="doctor-note-heading">{t('doctorNote')}</h2>
@@ -110,7 +140,7 @@ function DoctorNote({ note, t, onSave }) {
       event.preventDefault()
       setSaveFailed(!onSave(event.currentTarget.elements.namedItem('doctorNote').value))
     }}>
-      <textarea name="doctorNote" defaultValue={note ?? ''} rows={4}
+      <textarea name="doctorNote" value={draft} onChange={(event) => setDraft(event.target.value)} rows={4}
         className="w-full resize-y rounded-sm border border-[var(--border)] bg-white p-2"
         aria-labelledby="doctor-note-heading" aria-describedby="doctor-note-help" />
       <button className="utility" type="submit">{t('saveDoctorNote')}</button>
@@ -123,26 +153,16 @@ function DoctorNote({ note, t, onSave }) {
   </section>
 }
 
-export default function CareView({ stay, t, language, profileForm, profileDraft, documentDraft, onDocumentDraft,
-  editingId, onEdit, onUpdate, onGemini, onProfile, onSaveDoctorNote, onMedicine, onPhoto, onCamera, onView, onExplain, speak, onNotice }) {
+export default function CareView({ stay, t, language, profileForm, profileEditForm, profileDraft, profileEditDraft,
+  reminderControls, documentDraft, onDocumentDraft,
+  editingId, onEdit, onUpdate, gemini, onProfile, doctorNoteVersion, onSaveDoctorNote, onMedicine, onPhoto, onCamera, onView, onExplain, speak, onNotice }) {
   const checkupFormat = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeZone: 'UTC' })
   const [now, setNow] = useState(() => new Date())
-  const [gemini, setGemini] = useState(false)
 
   useEffect(() => {
-    const controller = new AbortController()
-    fetch('/api/capabilities', { signal: controller.signal })
-      .then((response) => response.ok ? response.json() : null)
-      .then((value) => {
-        if (controller.signal.aborted) return
-        const enabled = value?.gemini === true
-        setGemini(enabled)
-        onGemini(enabled)
-      })
-      .catch(() => {})
     const timer = setInterval(() => setNow(new Date()), 60_000)
-    return () => { controller.abort(); clearInterval(timer) }
-  }, [onGemini])
+    return () => clearInterval(timer)
+  }, [])
 
   return <div className="view-stack">
     <section className="panel">
@@ -164,13 +184,13 @@ export default function CareView({ stay, t, language, profileForm, profileDraft,
         </div>
         <ul className="receipt-list">
           {stay.careProfiles.map((profile) => <li key={profile.id} className="payment-slip dialog-form">
-            {editingId === profile.id ? <form key={JSON.stringify([language, profile])} className="dialog-form" onSubmit={(event) => {
+            {editingId === profile.id ? <form ref={profileEditForm} key={JSON.stringify([language, profile, profileEditDraft])} className="dialog-form" onSubmit={(event) => {
               event.preventDefault()
               const fields = careProfileFields(Object.fromEntries(new FormData(event.currentTarget)))
               if (!Object.values(fields).some(Boolean)) return onNotice('careProfileEmpty')
               onUpdate('careProfiles', profile.id, fields)
             }}>
-              <CareProfileFields profile={profile} t={t} />
+              <CareProfileFields profile={profileEditDraft ?? profile} t={t} />
               <div className="dialog-actions">
                 <button className="action solid" type="submit">{t('save')}</button>
                 <button className="action" type="button" onClick={() => onEdit(null)}>{t('cancel')}</button>
@@ -190,14 +210,14 @@ export default function CareView({ stay, t, language, profileForm, profileDraft,
         </ul>
       </div>}
     </section>
-    <DoctorNote note={stay.doctorNote} t={t} onSave={onSaveDoctorNote} />
+    <DoctorNote note={stay.doctorNote} version={doctorNoteVersion} t={t} onSave={onSaveDoctorNote} />
     <section className="panel">
       <h2>{t('medicines')}</h2>
       <MedicineForm t={t} onSave={onMedicine} onNotice={onNotice} />
       {(stay.medicines?.length ?? 0) > 0 && <>
         <p className="receipt-ref">{t('runwayEstimate')}</p>
         <ul className="receipt-list">
-          {stay.medicines.map((medicine) => <MedicineCard key={medicine.id} {...{ medicine, t, now, speak, gemini, language, onEdit, onNotice }}
+          {stay.medicines.map((medicine) => <MedicineCard key={medicine.id} {...{ medicine, t, now, speak, gemini, language, onEdit, onNotice, reminderControls }}
             editing={editingId === medicine.id} onSave={(fields) => onUpdate('medicines', medicine.id, fields)}
             onDelete={() => onUpdate('medicines', medicine.id)} />)}
         </ul>
@@ -245,9 +265,10 @@ export default function CareView({ stay, t, language, profileForm, profileDraft,
   </div>
 }
 
-export function DocumentExplanation({ document, language, gemini, t, onClose }) {
+export function DocumentExplanation({ ref, document, language, gemini, t, onClose, onReadback, simplify }) {
   const [result, setResult] = useState(null)
   const [enhancement, setEnhancement] = useState(null)
+  const enhancementRequest = useRef(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -255,20 +276,42 @@ export function DocumentExplanation({ document, language, gemini, t, onClose }) 
       (text) => { if (!controller.signal.aborted) setResult(documentLines(text, document.type)) },
       () => { if (!controller.signal.aborted) setResult({ lines: [], failed: true }) },
     )
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      enhancementRequest.current?.abort()
+    }
   }, [document, language])
 
   async function enhance() {
+    if (!gemini || !result?.lines.length || enhancement?.loading) return
+    enhancementRequest.current?.abort()
+    const controller = new AbortController()
+    enhancementRequest.current = controller
     setEnhancement({ loading: true })
     try {
       const { explanation } = await optionalEnhancement('/api/explain-doc', {
         text: result.lines.join('\n'), type: document.type, language,
-      }, AbortSignal.timeout(17_000))
-      setEnhancement(explanation ? { explanation } : { failed: true })
+      }, AbortSignal.any([controller.signal, AbortSignal.timeout(17_000)]))
+      if (!controller.signal.aborted) setEnhancement(explanation ? { explanation } : { failed: true })
     } catch {
-      setEnhancement({ failed: true })
+      if (!controller.signal.aborted) setEnhancement({ failed: true })
     }
   }
+
+  function read() {
+    if (enhancement?.explanation) return onReadback?.('explainDocument', { message: enhancement.explanation })
+    if (!result) return
+    if (!result.lines.length) return onReadback?.(result.failed ? 'documentFailed' : 'documentEmpty')
+    const heading = t(result.hasKeyLines ? `${document.type}Explanation` : 'documentRawLines')
+    onReadback?.('explainDocument', { message: [heading, ...result.lines, t('documentReview')].join(' ') })
+  }
+  const readBack = useEffectEvent(read)
+  useImperativeHandle(ref, () => ({ read, enhance }))
+  const simplifyResult = useEffectEvent(enhance)
+  useEffect(() => {
+    if (result?.lines.length && gemini && simplify) void simplifyResult()
+  }, [result, gemini, simplify])
+  useEffect(() => { readBack() }, [result, enhancement?.explanation])
 
   return <Modal title={t('explainDocument')} t={t} onClose={onClose}>
     <div className="receipt-summary" aria-live="polite" aria-busy={!result}>

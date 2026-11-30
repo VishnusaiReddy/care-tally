@@ -6,6 +6,13 @@ import { isSkipReply } from './voiceReplies'
 
 export { isSkipReply } from './voiceReplies'
 
+export function applyNumberKey(value, key) {
+  const digits = value.replaceAll(',', '')
+  if (key === 'delete') return digits.slice(0, -1)
+  if (digits.length >= 12 || (key === '.' && digits.includes('.'))) return value
+  return `${digits}${key}`
+}
+
 export const fundingSources = {
   own: 'fundingOwn',
   insurance: 'fundingInsurance',

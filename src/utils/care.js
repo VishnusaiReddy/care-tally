@@ -81,6 +81,13 @@ export function medicineRunway(medicine, now = new Date()) {
   }
 }
 
+export function tabletsRemaining(medicine, now = new Date()) {
+  const localDay = (time) => Math.floor((time + indiaOffset) / dayMs)
+  const elapsed = Math.max(0, localDay(+now) - localDay(Date.parse(medicine.startedAt)))
+  const days = Math.min(elapsed || 0, medicine.durationDays ?? Infinity)
+  return Math.max(0, Number((medicine.tabletsTotal - days * medicine.perDay).toFixed(2)))
+}
+
 export function documentLines(text, type) {
   const lines = text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
   const isKeyLine = type === 'prescription'

@@ -43,11 +43,13 @@ export async function readPhotoText(photo, signal, language = 'en') {
   }
 }
 
-export async function scanBill(file, signal) {
-  if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') throw new Error('Unsupported image')
-  const lines = normalizeDigits(await readPhotoText(file, signal)).split(/\r?\n/u)
+export async function scanBill(file, signal, language = 'en') {
+  const supported = typeof file === 'string' ? /^data:image\/(?:jpeg|png|webp);base64,/iu.test(file)
+    : file.type.startsWith('image/') && file.type !== 'image/svg+xml'
+  if (!supported) throw new Error('Unsupported image')
+  const lines = normalizeDigits(await readPhotoText(file, signal, language)).split(/\r?\n/u)
   return {
-    finalBill: extractField(lines, /\b(?:final bill(?: total)?|grand total|total bill(?: amount)?|gross bill(?: amount)?)\b/iu),
-    deducted: extractField(lines, /\b(?:advances? deducted(?: by (?:the )?hospital)?|hospital deductions?|advance adjustment|less\s*[:\-]?\s*advance)\b/iu),
+    finalBill: extractField(lines, /\b(?:final bill(?: total)?|grand total|total bill(?: amount)?|gross bill(?: amount)?)\b|अंतिम बिल(?: की कुल राशि)?|చివరి బిల్లు(?: మొత్తం)?/iu),
+    deducted: extractField(lines, /\b(?:advances? deducted(?: by (?:the )?hospital)?|hospital deductions?|advance adjustment|less\s*[:\-]?\s*advance)\b|अस्पताल की कटौती|ఆసుపత్రి తగ్గించిన అడ్వాన్సులు/iu),
   }
 }

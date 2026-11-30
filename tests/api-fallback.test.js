@@ -70,3 +70,51 @@ it('returns the optional Gemini results when upstream requests succeed', async (
     expect(request.headers['x-goog-api-key']).toBe('test-configured-key')
   }
 })
+
+it('sends the case context as input data to Gemini Flash and accepts an explicit empty doctor note', async () => {
+  const intent = { action: 'saveDoctorNote', note: '' }
+  const upstream = vi.fn().mockResolvedValue(Response.json({
+    candidates: [{ content: { parts: [{ text: JSON.stringify(intent) }] } }],
+  }))
+  vi.stubGlobal('fetch', upstream)
+  const handlers = await loadRoutes('test-configured-key')
+  const caseContext = { activeTab: 'care', allCases: [{ name: 'Mother' }], entries: [], medicines: [], doctorNote: 'Old note',
+    documents: [], insured: '500000', claimed: '100000', finalBill: '58500', deducted: '12000' }
+  const text = 'Please erase the instructions that were left by the doctor'
+  const body = JSON.stringify({ text, language: 'en', caseContext })
+  expect(await call(handlers, 'voice-intent', body)).toEqual({ status: 200, body: { intent } })
+  const [url, request] = upstream.mock.lastCall
+  expect(url).toContain('/models/gemini-2.5-flash:generateContent')
+  const payload = JSON.parse(request.body)
+  expect(payload.generationConfig.responseMimeType).toBe('application/json')
+  expect(JSON.parse(payload.contents[0].parts[0].text)).toEqual({ utterance: text, caseContext })
+  expect(payload.systemInstruction.parts[0].text).not.toContain('Old note')
+})
+
+it('sends Safari audio above the former body limit and returns its original-language transcript', async () => {
+  const transcript = 'నా తాజా రిపోర్ట్ చూపించండి'
+  const intent = { action: 'showDocument', documentQuery: 'latest report', spokenReply: 'రిపోర్ట్ తెరుస్తున్నాను' }
+  const upstream = vi.fn().mockResolvedValue(Response.json({
+    candidates: [{ content: { parts: [{ text: JSON.stringify({ ...intent, transcript }) }] } }],
+  }))
+  vi.stubGlobal('fetch', upstream)
+  const handlers = await loadRoutes('test-configured-key')
+  const audioBase64 = Buffer.alloc(460_000).toString('base64')
+  const caseContext = { activeTab: 'care', allCases: [{ id: 'stay-1' }] }
+  const body = JSON.stringify({ audioBase64, mimeType: 'audio/mp4;codecs=mp4a.40.2', language: 'te', caseContext })
+  expect(await call(handlers, 'voice-intent', body)).toEqual({ status: 200, body: { intent, transcript } })
+  const [context, audio] = JSON.parse(upstream.mock.lastCall[1].body).contents[0].parts
+  expect(JSON.parse(context.text)).toEqual({ utterance: null, caseContext })
+  expect(audio.inlineData).toEqual({ mimeType: 'audio/m4a', data: audioBase64 })
+})
+
+it('preserves the spoken cancellation when Gemini returns an out-of-scope action', async () => {
+  const upstream = vi.fn().mockResolvedValue(Response.json({
+    candidates: [{ content: { parts: [{ text: JSON.stringify({ action: 'wipe', transcript: 'No!' }) }] } }],
+  }))
+  vi.stubGlobal('fetch', upstream)
+  const handlers = await loadRoutes('test-configured-key')
+  const body = JSON.stringify({ audioBase64: 'dGVzdA==', mimeType: 'audio/webm', language: 'en',
+    caseContext: { allowedActions: ['answerPaymentField'] } })
+  expect(await call(handlers, 'voice-intent', body)).toEqual({ status: 200, body: { fallback: true, transcript: 'No!' } })
+})

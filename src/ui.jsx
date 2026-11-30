@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Camera, ChevronDown, Delete, Grid2X2, Pencil, ReceiptText, Trash2, X } from 'lucide-react'
 import { parseIndianAmount } from './utils/reconcile'
 import { defaultCategory, paymentCategories } from './utils/categories'
-import { canSkipPaymentField, fundingSources, nextPaymentField, payeeOptions, preparePayment, suggestedPayee } from './utils/payment'
+import { applyNumberKey, canSkipPaymentField, fundingSources, nextPaymentField, payeeOptions, preparePayment, suggestedPayee } from './utils/payment'
 import { stayName, timestamp } from './utils/stay'
 
-export function PhotoInput({ label, children, onFile, disabled = false, className = '' }) {
-  const input = useRef(null)
+export function PhotoInput({ label, children, onFile, disabled = false, className = '', inputRef }) {
+  const fallbackRef = useRef(null)
+  const input = inputRef ?? fallbackRef
   return (
     <>
       <input ref={input} type="file" accept="image/*" hidden onChange={(event) => {
@@ -40,7 +41,10 @@ export function MoneyField({ id, t, label, value, onChange, openPad }) {
   )
 }
 
+export const ModalVoice = createContext(null)
+
 export function Modal({ title, t, onClose, children, alert = false }) {
+  const voice = useContext(ModalVoice)
   const dialog = useRef(null)
   useEffect(() => {
     const element = dialog.current
@@ -56,8 +60,19 @@ export function Modal({ title, t, onClose, children, alert = false }) {
       <div className="dialog-content">
         <header className="dialog-header">
           <h2 id="dialog-title">{title}</h2>
+          {voice && <button className="utility" type="button" aria-pressed={voice.active} onClick={voice.toggle}>{t(voice.active ? 'stopMic' : 'mic')}</button>}
           {!alert && <button type="button" className="close-button" onClick={onClose} aria-label={t('close')}><X aria-hidden="true" size={22} /></button>}
         </header>
+        {voice?.typedFallback && <form className="flex gap-2" onSubmit={(event) => {
+          event.preventDefault()
+          const input = event.currentTarget.elements.namedItem('command')
+          const command = input.value.trim()
+          input.value = ''
+          if (command) voice.run(command)
+        }}>
+          <input type="search" name="command" className="utility min-w-0 grow" aria-label={t('typeCommand')} placeholder={t('typeCommand')} autoComplete="off" />
+          <button className="utility" type="submit">{t('runCommand')}</button>
+        </form>}
         {children}
       </div>
     </dialog>
@@ -130,9 +145,9 @@ export function CaseSelector({ menu, stay, stays, t, onSelect, onEdit, onDelete 
   </div>
 }
 
-export function CaseNameEditor({ name, label, required, t, onClose, onAccept }) {
+export function CaseNameEditor({ ref, name, label, required, t, onClose, onAccept }) {
   const [value, setValue] = useState(name)
-  return <form className="case-name-editor" onKeyDown={(event) => {
+  return <form ref={ref} className="case-name-editor" onKeyDown={(event) => {
     if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
       event.preventDefault()
       onClose()
@@ -153,26 +168,18 @@ function NumberKeys({ value, change, t }) {
   return <div className="key-grid" aria-label={t('keypad')}>
     {['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'delete'].map((key) => (
       <button type="button" key={key} aria-label={key === 'delete' ? t('removeDigit') : undefined}
-        onClick={() => {
-          const digits = value.replaceAll(',', '')
-          if (key === 'delete') change(digits.slice(0, -1))
-          else if (digits.length < 12 && (key !== '.' || !digits.includes('.'))) change(`${digits}${key}`)
-        }}>
+        onClick={() => change(applyNumberKey(value, key))}>
         {key === 'delete' ? <Delete size={20} aria-hidden="true" /> : key}
       </button>
     ))}
   </div>
 }
 
-export function PaymentForm({ draft, t, keypad, prompt, voice, toggleVoice, onChange, onClose, onSkip, onAccept }) {
-  const [showKeys, setShowKeys] = useState(keypad)
+export function PaymentForm({ draft, t, keypad, prompt, onChange, onClose, onSkip, onAccept }) {
   const payment = preparePayment(draft)
   const payee = draft.payeeChoice ?? suggestedPayee(draft.recipient, t)
   return <Modal title={t('addPayment')} t={t} onClose={onClose}>
     {prompt && <p className="live-prompt">{prompt}</p>}
-    {voice.supported && <button className="utility" type="button" aria-pressed={voice.assistantActive} onClick={toggleVoice}>
-      {t(voice.assistantActive ? 'stopMic' : 'mic')}
-    </button>}
     <form className="dialog-form" onSubmit={(event) => {
       event.preventDefault()
       if (payment) onAccept(payment)
@@ -188,8 +195,8 @@ export function PaymentForm({ draft, t, keypad, prompt, voice, toggleVoice, onCh
         </div>
       </fieldset>
       <MoneyField id="payment-amount" t={t} label={t('amount')} value={draft.amount}
-        onChange={(value) => onChange('amount', value)} openPad={() => setShowKeys(!showKeys)} />
-      {showKeys && <NumberKeys value={draft.amount} change={(value) => onChange('amount', value)} t={t} />}
+        onChange={(value) => onChange('amount', value)} openPad={() => onChange('keypad', !keypad)} />
+      {keypad && <NumberKeys value={draft.amount} change={(value) => onChange('amount', value)} t={t} />}
       <label className="ref-field">{t('recipient')}
         <select value={payee} onChange={(event) => {
           const choice = event.target.value
@@ -227,8 +234,8 @@ export function PaymentForm({ draft, t, keypad, prompt, voice, toggleVoice, onCh
   </Modal>
 }
 
-export function Keypad({ modal, t, onClose, onAccept }) {
-  const [value, setValue] = useState(modal.value ?? '')
+export function Keypad({ modal, t, onClose, onAccept, onChange }) {
+  const value = modal.value ?? ''
   const amount = parseIndianAmount(value)
   return (
     <Modal title={t(modal.field)} t={t} onClose={onClose}>
@@ -236,8 +243,8 @@ export function Keypad({ modal, t, onClose, onAccept }) {
         event.preventDefault()
         if (amount !== null) onAccept(amount)
       }}>
-        <MoneyField id="pad-amount" label={t(modal.field)} t={t} value={value} onChange={setValue} />
-        <NumberKeys value={value} change={setValue} t={t} />
+        <MoneyField id="pad-amount" label={t(modal.field)} t={t} value={value} onChange={onChange} />
+        <NumberKeys value={value} change={onChange} t={t} />
         <button className="action solid" type="submit" disabled={amount === null}>{t('confirm')} ✓</button>
       </form>
     </Modal>

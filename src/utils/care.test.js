@@ -83,6 +83,6 @@ it('parses the new care fields and keeps document capture contextual', () => {
   expect(speechAction('చివరి చెకప్ ఈ రోజు')).toEqual({ action: 'careProfile', field: 'lastCheckup', value: 'ఈ రోజు' })
   expect(speechAction('scan lab report for blood results', { careCapture: true }))
     .toEqual({ action: 'captureCareDocument', type: 'labReport', title: 'blood results' })
-  expect(speechAction('scan lab report')).toBeNull()
+  expect(speechAction('scan lab report')).toEqual({ action: 'captureCareDocument', type: 'labReport' })
   expect(speechAction('open camera')).toEqual({ action: 'openCamera', receipt: '' })
 })

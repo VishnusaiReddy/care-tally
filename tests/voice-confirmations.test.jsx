@@ -66,11 +66,76 @@ const dialog = () => document.querySelector('dialog[open]')
 const headline = () => document.querySelector('.live-card .live-prompt').textContent
 const question = () => dialog()?.querySelector('.live-prompt')?.textContent
 const savedEntries = () => JSON.parse(localStorage.getItem(STORAGE_KEY)).stays[0].entries
+const savedStay = () => {
+  const { active, stays } = JSON.parse(localStorage.getItem(STORAGE_KEY))
+  return stays.find(({ id }) => id === active)
+}
+
+it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'no-speech'])(
+  'records a mobile command and handles its transcript through the cancellation path (%s)', async (failure) => {
+    if (!failure) vi.stubGlobal('SpeechRecognition', undefined)
+    const track = { stop: vi.fn() }
+    const getUserMedia = vi.fn(async () => ({ getTracks: () => [track] }))
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported(type) { return type === 'audio/webm;codecs=opus' }
+      state = 'inactive'
+      mimeType = 'audio/webm;codecs=opus'
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable({ data: new Blob(['clip'], { type: this.mimeType }) })
+        void this.onstop()
+      }
+    })
+    const api = vi.fn(async (path) => {
+      if (path === '/api/capabilities') return Response.json({ gemini: true })
+      if (path === '/api/voice-intent') return Response.json({ transcript: 'Dismiss', intent: { action: 'wipe' } })
+      return Response.json({ fallback: true })
+    })
+    vi.stubGlobal('fetch', api)
+    let t
+    await act(async () => { t = renderApp('en') })
+    expect(document.querySelector('input[placeholder="Type voice command..."]')).toBeNull()
+    click('Emergency 108', document.querySelector('.thumb-dock'))
+    const alert = dialog()
+    await act(async () => {
+      click(t('mic'), alert)
+      if (failure) recognition.onerror({ error: failure })
+    })
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
+    await act(async () => {
+      click(t('stopMic'), alert)
+      await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/api/voice-intent', expect.any(Object)))
+    })
+    expect(dialog()).toBeNull()
+    expect(track.stop).toHaveBeenCalledOnce()
+    const body = JSON.parse(api.mock.calls.find(([path]) => path === '/api/voice-intent')[1].body)
+    expect(body).toMatchObject({ audioBase64: 'Y2xpcA==', mimeType: 'audio/webm;codecs=opus', caseContext: {
+      activeTab: 'payments', dialog: 'alert', allCases: [{ id: 'test', entries: [], medicines: [], documents: [] }],
+    } })
+  },
+)
+
+it('dismisses a speaking alert on interim Close without waiting for its final result', () => {
+  const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }
+  vi.stubGlobal('speechSynthesis', speech)
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text } })
+  const t = renderApp('en')
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  click('Emergency 108', document.querySelector('.thumb-dock'))
+  expect(dialog()).toBeTruthy()
+  speak('Close', false)
+  expect(dialog()).toBeNull()
+  expect(speech.cancel).toHaveBeenCalled()
+  speak('Close')
+  expect(dialog()).toBeNull()
+})
 
 const cases = [
-  { language: 'en', remove: 'Delete payment 2', no: 'No!', yes: 'Yeah', paid: 'Paid 5000', skips: ['Next', 'Leave it', 'No receipt'] },
-  { language: 'hi', remove: 'भुगतान २ मिटाएँ', no: 'नहीं।', yes: 'हाँ।', paid: 'भुगतान ५०००', skips: ['छोड़ें', 'आगे', 'नहीं है'] },
-  { language: 'te', remove: 'చెల్లింపు ౨ తొలగించండి', no: 'వద్దు!', yes: 'సరే', paid: 'చెల్లింపు ౫౦౦౦', skips: ['వదిలేయండి', 'తర్వాత', 'లేదు'] },
+  { language: 'en', remove: 'Delete payment 2', no: 'No!', yes: 'Yeah', paid: 'I paid five thousand', skips: ['Next', 'Leave it', 'No receipt'] },
+  { language: 'hi', remove: 'भुगतान २ मिटाएँ', no: 'नहीं।', yes: 'हाँ।', paid: 'मैंने पाँच हज़ार दिए', skips: ['छोड़ें', 'आगे', 'नहीं है'] },
+  { language: 'te', remove: 'చెల్లింపు ౨ తొలగించండి', no: 'వద్దు!', yes: 'సరే', paid: 'నేను ఐదు వేలు చెల్లించాను', skips: ['వదిలేయండి', 'తర్వాత', 'లేదు'] },
 ]
 
 it.each(cases)('cancels and confirms deletion by voice in $language', ({ language, remove, no, yes }) => {
@@ -79,9 +144,9 @@ it.each(cases)('cancels and confirms deletion by voice in $language', ({ languag
   click(t('mic'), document.querySelector('.thumb-dock'))
   speak(remove)
   expect(dialog()?.querySelector('h2').textContent).toBe(t('deletePayment'))
-  const confirmPrompt = headline()
   speak(no, false)
-  expect(headline()).toBe(confirmPrompt)
+  expect(dialog()).toBeNull()
+  expect(headline()).toBe(t('deletionCancelled'))
   speak(no)
   expect(dialog()).toBeNull()
   expect(headline()).toBe(t('deletionCancelled'))
@@ -96,7 +161,7 @@ it.each(cases)('cancels and confirms deletion by voice in $language', ({ languag
   expect(savedEntries().map(({ id }) => id)).toEqual(['sample-1', 'sample-3'])
 })
 
-it.each(cases)('skips the optional fields and saves a reopened payment in $language', ({ language, no, yes, paid, skips }) => {
+it.each(cases)('skips the optional fields and saves an edited payment in $language', ({ language, yes, paid, skips }) => {
   const t = renderApp(language)
   click(t('mic'), document.querySelector('.thumb-dock'))
   act(() => {
@@ -114,7 +179,7 @@ it.each(cases)('skips the optional fields and saves a reopened payment in $langu
     .toEqual(['', '', ''])
   speak(t('fundingOwn'))
   expect(dialog()).toBeNull()
-  speak(no)
+  speak('Edit')
   expect(dialog()?.querySelector('#payment-amount').value).toBe('5000')
   expect(dialog()?.querySelectorAll('select')[1].value).toBe('own')
   expect(savedEntries()).toEqual([])
@@ -126,12 +191,12 @@ it.each(cases)('skips the optional fields and saves a reopened payment in $langu
   expect(savedEntries()[0]).not.toHaveProperty('hospitalName')
 })
 
-it('asks the next optional question over TTS and resumes the microphone after each prompt', () => {
+it.each(cases)('speaks the next payment question and resumes the mic in $language', ({ language, paid, skips }) => {
   vi.useFakeTimers()
-  const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }
+  const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: `${language}-IN`, localService: true }] }
   vi.stubGlobal('speechSynthesis', speech)
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text } })
-  const t = renderApp('en')
+  const t = renderApp(language)
   click(t('mic'), document.querySelector('.thumb-dock'))
   const finishPrompt = (key) => {
     const [utterance] = speech.speak.mock.lastCall
@@ -142,16 +207,22 @@ it('asks the next optional question over TTS and resumes the microphone after ea
     })
     expect(document.querySelector('.voice-status').textContent).toBe(t('listening'))
   }
-  speak('Paid 5000')
+  speak(paid)
   finishPrompt('askPaidTo')
-  speak('Billing')
+  speak(t('payeeBilling'))
   finishPrompt('askPaymentHospital')
-  act(() => emit('Next', false))
-  expect(question()).toBe(t('askPaymentHospital'))
-  for (const [reply, key] of [['Next', 'askPaymentName'], ['Skip', 'askPaymentReceipt'], ['No receipt', 'askFunding']]) {
-    speak(reply)
-    finishPrompt(key)
-  }
+  speak(skips[0], false)
+  finishPrompt('askPaymentName')
+  speak(skips[0])
+  expect(question()).toBe(t('askPaymentName'))
+  speak(skips[0], false)
+  expect(question()).toBe(t('askPaymentName'))
+  speak(skips[0])
+  speak(skips[1], false)
+  finishPrompt('askPaymentReceipt')
+  speak(skips[1])
+  speak(skips[2], false)
+  finishPrompt('askFunding')
 })
 
 it('uses the same confirmation aliases through the typed command fallback', () => {
@@ -179,4 +250,113 @@ it('keeps the existing save and cancel actions for voice-entered cover amounts',
   speak('Sum insured 500000')
   speak('Okay')
   expect(JSON.parse(localStorage.getItem(STORAGE_KEY)).stays[0].insured).toBe('500000')
+})
+
+it('saves, reads and clears doctor instructions while keeping the textarea in sync', () => {
+  const t = renderApp('en')
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  speak('Doctor instructions: take Telma 40 after breakfast')
+  const textarea = document.querySelector('textarea[name="doctorNote"]')
+  expect(textarea.value).toBe('take Telma 40 after breakfast')
+  expect(savedStay().doctorNote).toBe(textarea.value)
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Manual note')
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  click(t('saveDoctorNote'), textarea.form)
+  expect(savedStay().doctorNote).toBe('Manual note')
+  speak('Read doctor instructions')
+  expect(headline()).toBe('Manual note')
+  speak('Doctor said rest for 5 days')
+  expect(textarea.value).toBe('rest for 5 days')
+  speak('Clear doctor note')
+  expect(savedStay().doctorNote).toBe('')
+  expect(textarea.value).toBe('')
+  expect(headline()).toBe(t('doctorNoteCleared'))
+})
+
+it('edits a numbered payment, reads the filtered ledger total and records cover and discharge figures', () => {
+  const t = renderApp('en')
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  speak('Apollo lab ki 1200 kattanu')
+  speak('Yes')
+  speak('Edit payment 1 to 2500')
+  expect(savedEntries()[0].amount).toBe(1200)
+  speak('Yes')
+  expect(savedEntries()[0].amount).toBe(2500)
+  speak('How much did I spend at Apollo?')
+  expect(headline()).toBe('Total paid · ₹2,500')
+  speak('Paid 400 to someone else')
+  speak('Yes')
+  speak('Show payments at Apollo')
+  expect(document.querySelectorAll('.payment-slip')).toHaveLength(1)
+  expect(headline()).toContain('Apollo')
+  speak('Show all payments')
+  expect(document.querySelectorAll('.payment-slip')).toHaveLength(2)
+  speak('My insurance cover is 5 lakh and 1 lakh is already claimed')
+  speak('Record a new claim of 2500')
+  expect(savedStay()).toMatchObject({ insured: '500000', claimed: '102500' })
+  expect(headline()).toContain('₹3,97,500')
+  speak('Final bill is 58500 and hospital deducted 12000')
+  expect(savedStay()).toMatchObject({ finalBill: '58500', deducted: '12000' })
+  const location = { replace: vi.fn() }
+  const open = vi.spyOn(window, 'open').mockReturnValue({ location })
+  speak('Share summary on WhatsApp')
+  expect(open).toHaveBeenCalledOnce()
+  const url = location.replace.mock.lastCall[0]
+  expect(url).toBe(document.querySelector('a[href^="https://wa.me/"]').href)
+  expect(decodeURIComponent(url)).toContain('₹46,500')
+  speak('Delete payment to Apollo')
+  expect(dialog().textContent).toContain('Apollo lab')
+  speak('Stop', false)
+  speak('Stop')
+  expect(dialog()).toBeNull()
+  expect(savedEntries()).toHaveLength(2)
+  expect(document.querySelector('.voice-status').textContent).toBe(t('listening'))
+})
+
+it('switches cases and recognition languages hands-free', () => {
+  vi.useFakeTimers()
+  const t = renderApp('en')
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  speak('Create a new case for Mother')
+  expect(savedStay().name).toBe('Mother')
+  speak('Rename this case to Vishnu')
+  expect(savedStay().name).toBe('Vishnu')
+  speak('Load sample stay')
+  expect(savedStay().id).toBe('sample')
+  speak('Open Vishnu case')
+  expect(savedStay().name).toBe('Vishnu')
+  for (const [command, language] of [['Switch to Hindi', 'hi'], ['Speak in Telugu', 'te'], ['Switch to English', 'en']]) {
+    speak(command)
+    act(() => vi.advanceTimersByTime(100))
+    expect(document.documentElement.lang).toBe(language)
+    expect(recognition.lang).toBe(`${language}-IN`)
+    expect(headline()).toBe(translator(language)('languageChanged'))
+  }
+})
+
+it('immediately cancels the camera, a photo, an explanation, a keypad, and an alert', async () => {
+  const sample = makeSample(translator('en'))
+  sample.entries[0].photo = 'data:image/jpeg;base64,photo'
+  const t = renderApp('en', sample)
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  for (const command of ['Show receipt 1', 'Explain receipt 1', 'Scan prescription', 'Open camera']) {
+    speak(command)
+    expect(dialog()).not.toBeNull()
+    speak('Cancel', false)
+    expect(dialog()).toBeNull()
+    speak('Cancel')
+    await act(async () => {})
+  }
+  speak('Open cover')
+  click(`${t('keypad')}`, document.querySelector('#stay-view'))
+  expect(dialog()).not.toBeNull()
+  speak('No', false)
+  expect(dialog()).toBeNull()
+  speak('No')
+  speak('Having chest pain')
+  expect(dialog()).not.toBeNull()
+  speak('Wrong', false)
+  expect(dialog()).toBeNull()
 })

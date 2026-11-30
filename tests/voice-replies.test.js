@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { answerPaymentField, nextPaymentField, paymentDraft } from '../src/utils/payment'
-import { confirmationReply, isSkipReply } from '../src/utils/voiceReplies'
+import { confirmationReply, isBasicSkipReply, isNegativeReply, isSkipReply } from '../src/utils/voiceReplies'
 
 it.each(['Yes!', 'yeah', 'yep', 'yup', 'confirm', 'ok', 'okay', 'हाँ', 'हां', 'అవును', 'సరే'])(
   'recognizes %s as Yes in both confirmation states', (reply) => {
@@ -9,10 +9,11 @@ it.each(['Yes!', 'yeah', 'yep', 'yup', 'confirm', 'ok', 'okay', 'हाँ', '�
   },
 )
 
-it.each(['NO.', 'know', 'nope', 'nah', 'cancel', "don't", 'dont', 'don’t', 'नहीं।', 'ना', 'रद्द', 'వద్దు', 'కాదు'])(
+it.each(['NO.', 'Hey Care Tally, no', 'nope', 'nah', 'cancel', 'stop', 'wrong', "don't", 'dont', 'don’t', 'नहीं।', 'ना', 'रद्द', 'వద్దు', 'కాదు'])(
   'recognizes %s as No in both confirmation states', (reply) => {
     expect(confirmationReply(reply, 'delete')).toBe('rejectDeletion')
-    expect(confirmationReply(reply, 'payment')).toBe('editPayment')
+    expect(isNegativeReply(reply)).toBe(true)
+    expect(confirmationReply(reply, 'payment')).toBe('cancelValue')
   },
 )
 
@@ -26,9 +27,11 @@ it('keeps the action-specific replies scoped to their confirmations', () => {
   expect(confirmationReply('yes', null)).toBeNull()
 })
 
-it.each(['Skip!', 'Next.', 'None', 'no receipt', 'leave it', 'pass', 'छोड़ें।', 'आगे', 'नहीं है', 'వదిలేయండి', 'తర్వాత', 'లేదు'])(
+it.each(['Skip!', 'skips', 'Next.', 'None', 'no receipt', 'leave', 'leave it', 'no need', 'nothing', 'ahead', 'pass',
+  'छोड़ो', 'छोड़ें।', 'आगे', 'नहीं है', 'స్కిప్', 'వదిలేయండి', 'తర్వాత', 'లేదు'])(
   'advances all optional payment fields on %s', (reply) => {
     expect(isSkipReply(reply)).toBe(true)
+    expect(isBasicSkipReply(reply)).toBe(true)
     let draft = paymentDraft({ amount: 5000, recipient: 'Billing', voiceGuided: true })
     for (const field of ['hospitalName', 'name', 'receipt']) {
       expect(nextPaymentField(draft)).toBe(field)
