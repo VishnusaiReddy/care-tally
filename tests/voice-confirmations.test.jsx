@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import App from '../src/App'
+import { createVoiceLoop } from '../src/hooks/useVoiceAssistant'
 import { translator } from '../src/i18n'
 import { makeSample, makeStay, STORAGE_KEY } from '../src/utils/stay'
 
@@ -71,23 +72,28 @@ const savedStay = () => {
   return stays.find(({ id }) => id === active)
 }
 
+function mockRecorder() {
+  const track = { stop: vi.fn() }
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [track] }))
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  vi.stubGlobal('MediaRecorder', class {
+    static isTypeSupported(type) { return type === 'audio/webm;codecs=opus' }
+    state = 'inactive'
+    mimeType = 'audio/webm;codecs=opus'
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      this.ondataavailable({ data: new Blob(['clip'], { type: this.mimeType }) })
+      void this.onstop()
+    }
+  })
+  return { getUserMedia, track }
+}
+
 it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'no-speech'])(
   'records a mobile command and handles its transcript through the cancellation path (%s)', async (failure) => {
     if (!failure) vi.stubGlobal('SpeechRecognition', undefined)
-    const track = { stop: vi.fn() }
-    const getUserMedia = vi.fn(async () => ({ getTracks: () => [track] }))
-    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
-    vi.stubGlobal('MediaRecorder', class {
-      static isTypeSupported(type) { return type === 'audio/webm;codecs=opus' }
-      state = 'inactive'
-      mimeType = 'audio/webm;codecs=opus'
-      start() { this.state = 'recording' }
-      stop() {
-        this.state = 'inactive'
-        this.ondataavailable({ data: new Blob(['clip'], { type: this.mimeType }) })
-        void this.onstop()
-      }
-    })
+    const { getUserMedia, track } = mockRecorder()
     const api = vi.fn(async (path) => {
       if (path === '/api/capabilities') return Response.json({ gemini: true })
       if (path === '/api/voice-intent') return Response.json({ transcript: 'Dismiss', intent: { action: 'wipe' } })
@@ -116,6 +122,97 @@ it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'no-speech'])(
     } })
   },
 )
+
+it.each([
+  { language: 'hi', pack: 'unavailable', transcript: 'मेरी देखभाल वाली जानकारी कहाँ है', spokenReply: 'देखभाल की जानकारी खोल रही हूँ।' },
+  { language: 'te', pack: 'available', transcript: 'నా సంరక్షణ వివరాలు ఎక్కడ ఉన్నాయి', spokenReply: 'మీ సంరక్షణ వివరాలు తెరుస్తున్నాను.' },
+])('records $language directly with Gemini and executes its localized intent ($pack native pack)', async ({ language, pack, transcript, spokenReply }) => {
+  const { getUserMedia, track } = mockRecorder()
+  const nativeStart = vi.spyOn(TestRecognition.prototype, 'start')
+  vi.stubGlobal('SpeechRecognition', undefined)
+  vi.stubGlobal('webkitSpeechRecognition', class extends TestRecognition {
+    static available = vi.fn(async () => pack)
+  })
+  const api = vi.fn(async (path) => {
+    if (path === '/api/capabilities') return Response.json({ gemini: true })
+    if (path === '/api/voice-intent') return Response.json({ transcript, intent: { action: 'navigateTab', tab: 'care', spokenReply } })
+    return Response.json({ fallback: true })
+  })
+  vi.stubGlobal('fetch', api)
+  let t
+  await act(async () => { t = renderApp(language) })
+  await act(async () => click(t('mic'), document.querySelector('.thumb-dock')))
+  expect(nativeStart).not.toHaveBeenCalled()
+  expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true })
+  await act(async () => {
+    click(t('stopMic'), document.querySelector('.thumb-dock'))
+    await vi.waitFor(() => expect(api).toHaveBeenCalledWith('/api/voice-intent', expect.any(Object)))
+  })
+  const body = JSON.parse(api.mock.calls.find(([path]) => path === '/api/voice-intent')[1].body)
+  expect(body).toMatchObject({ language, audioBase64: 'Y2xpcA==', mimeType: 'audio/webm;codecs=opus' })
+  expect(headline()).toBe(spokenReply)
+  expect(document.querySelector('.segments [aria-pressed="true"]').textContent).toBe(t('care'))
+  expect(track.stop).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { language: 'hi', payment: 'maine paanch hazaar pharmacy ko diye', yes: 'haan' },
+  { language: 'te', payment: 'pharmacy ki aidhu velu kattanu', yes: 'sare' },
+])('keeps native $language-IN and saves a Romanized payment with the key disabled', async ({ language, payment, yes }) => {
+  const { getUserMedia } = mockRecorder()
+  vi.stubGlobal('SpeechRecognition', undefined)
+  vi.stubGlobal('webkitSpeechRecognition', class extends TestRecognition {
+    static available = vi.fn(async () => 'available')
+  })
+  const api = vi.fn(async () => Response.json({ gemini: false }))
+  vi.stubGlobal('fetch', api)
+  let t
+  await act(async () => { t = renderApp(language) })
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  expect(recognition.lang).toBe(`${language}-IN`)
+  expect(recognition.processLocally).toBe(true)
+  speak(payment)
+  speak(yes)
+  expect(savedEntries()).toMatchObject([{ amount: 5000, recipient: 'pharmacy' }])
+  expect(getUserMedia).not.toHaveBeenCalled()
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/capabilities'])
+})
+
+it('hands an active regional native session to the recorder when capabilities finish loading', async () => {
+  const { getUserMedia, track } = mockRecorder()
+  let finishCapabilities
+  vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { finishCapabilities = resolve })))
+  const abort = vi.spyOn(TestRecognition.prototype, 'abort')
+  const t = renderApp('te')
+  click(t('mic'), document.querySelector('.thumb-dock'))
+  expect(recognition.lang).toBe('te-IN')
+  expect(getUserMedia).not.toHaveBeenCalled()
+  await act(async () => finishCapabilities(Response.json({ gemini: true })))
+  expect(abort).toHaveBeenCalledOnce()
+  expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true })
+  click('English', document.querySelector('.language-pill'))
+  expect(track.stop).toHaveBeenCalledOnce()
+})
+
+it.each(['hi-IN', 'te-IN'])('offers a recorder handoff when %s ends without a handled command', (locale) => {
+  const native = { start: vi.fn(), abort: vi.fn() }
+  const onFailure = vi.fn(() => true)
+  const received = vi.fn((text) => text === 'recognized')
+  const loop = createVoiceLoop({ recognition: native, onStatus: vi.fn(), onTranscript: vi.fn(), onHeard: received, onFailure })
+  loop.setLanguage(locale)
+  loop.start()
+  native.onresult({ results: [[{ transcript: 'unrecognized' }]] })
+  native.onend()
+  expect(onFailure).toHaveBeenCalledExactlyOnceWith('empty-result')
+  loop.start()
+  native.onend()
+  expect(onFailure).toHaveBeenCalledTimes(2)
+  loop.start()
+  native.onresult({ results: [[{ transcript: 'recognized' }]] })
+  native.onend()
+  expect(onFailure).toHaveBeenCalledTimes(2)
+  loop.dispose()
+})
 
 it('dismisses a speaking alert on interim Close without waiting for its final result', () => {
   const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }

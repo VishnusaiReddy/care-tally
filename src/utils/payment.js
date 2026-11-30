@@ -109,7 +109,12 @@ export function answerPaymentField(draft, field, heard, command, billing = 'Bill
       return value ? { ...draft, receipt: receiptReference(value) } : draft
     }
     case 'funding': {
-      const reply = text.replace(fieldLabels.funding, '').replace(/^(?:from|using|through)\s+/iu, '').trim()
+      const reply = text.replace(fieldLabels.funding, '').replace(/^(?:from|using|through)\s+/iu, '')
+        .replace(/\s+(?:se|nunchi|dwara)$/iu, '').trim()
+      const regionalSource = /^(?:bima|beema)$/iu.test(reply) ? 'insurance'
+        : /^(?:yojana|pathakam)$/iu.test(reply) ? 'scheme'
+          : /^(?:apne paise|apna paisa|sont[h]?a dabbu)$/iu.test(reply) ? 'own' : null
+      if (regionalSource) return { ...draft, funding: regionalSource }
       const matched = Object.keys(sourcePhrases).find((source) => sourcePhrases[source].test(reply))
       return matched ? { ...draft, funding: matched } : draft
     }

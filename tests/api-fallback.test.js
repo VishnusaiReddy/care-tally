@@ -118,3 +118,22 @@ it('preserves the spoken cancellation when Gemini returns an out-of-scope action
     caseContext: { allowedActions: ['answerPaymentField'] } })
   expect(await call(handlers, 'voice-intent', body)).toEqual({ status: 200, body: { fallback: true, transcript: 'No!' } })
 })
+
+it.each([
+  ['hi', 'Hindi in Devanagari script', 'भुगतान खोल रही हूँ।'],
+  ['te', 'Telugu in Telugu script', 'చెల్లింపులు తెరుస్తున్నాను.'],
+  ['en', 'English', 'Opening payments.'],
+])('instructs Gemini to transcribe code-mixed speech and reply in %s', async (language, script, spokenReply) => {
+  const transcript = 'आज payments చూపించండి'
+  const intent = { action: 'navigateTab', tab: 'payments', spokenReply }
+  const upstream = vi.fn().mockResolvedValue(Response.json({
+    candidates: [{ content: { parts: [{ text: JSON.stringify({ ...intent, transcript }) }] } }],
+  }))
+  vi.stubGlobal('fetch', upstream)
+  const handlers = await loadRoutes('test-configured-key')
+  const body = JSON.stringify({ audioBase64: 'dGVzdA==', mimeType: 'audio/webm', language })
+  expect(await call(handlers, 'voice-intent', body)).toEqual({ status: 200, body: { intent, transcript } })
+  const instruction = JSON.parse(upstream.mock.lastCall[1].body).systemInstruction.parts[0].text
+  expect(instruction).toContain('transcribe English, Hindi, Telugu, and code-switching faithfully')
+  expect(instruction).toContain(`"spokenReply" in ${script} (requested language code: ${language})`)
+})

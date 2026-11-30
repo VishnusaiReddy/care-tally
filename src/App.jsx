@@ -76,7 +76,7 @@ export default function App() {
   const [careProfileEditDraft, setCareProfileEditDraft] = useState(null)
   const [doctorNoteVersion, setDoctorNoteVersion] = useState(0)
   const [careUpload, setCareUpload] = useState(null)
-  const [careGemini, setCareGemini] = useState(false)
+  const [geminiAvailable, setGeminiAvailable] = useState(false)
   const stateRef = useRef(state)
   const pendingRef = useRef(null)
   const voiceModalRef = useRef(null)
@@ -100,7 +100,7 @@ export default function App() {
   const stayLabel = stayName(stay, t)
   const editingCase = caseEditor === stay.id
   const lang = languages.find(({ id }) => id === state.language)?.speech ?? 'en-IN'
-  const voice = useVoiceAssistant({ lang, gemini: careGemini, onAudio: resolveAudioVoice, onHeard: handleSpoken,
+  const voice = useVoiceAssistant({ lang, geminiAvailable, onAudio: resolveAudioVoice, onHeard: handleSpoken,
     shouldShowTranscript: (heard) => !isNegativeReply(heard) && !getVoiceReply(heard) })
   const total = sumAdvances(stay.entries)
   const shownPayments = ledgerFilter?.caseId === stay.id
@@ -114,7 +114,7 @@ export default function App() {
     fetch('/api/capabilities', { signal: controller.signal })
       .then((response) => response.ok ? response.json() : null)
       .then((value) => {
-        if (!controller.signal.aborted) setCareGemini(value?.gemini === true)
+        if (!controller.signal.aborted) setGeminiAvailable(value?.gemini === true)
       })
       .catch(() => {})
     return () => controller.abort()
@@ -313,7 +313,7 @@ export default function App() {
     const draft = command?.action === 'confirm' || command?.action === 'addPayment' ? current.draft
       : answerPaymentField(current.draft, step, heard, command, t('payeeBilling'))
     if (step && draft === current.draft) {
-      if (allowFallback && careGemini && !isSkipReply(heard)) return resolveCareVoice({ text: heard }, ['answerPaymentField'])
+      if (allowFallback && geminiAvailable && !isSkipReply(heard)) return resolveCareVoice({ text: heard }, ['answerPaymentField'])
       return announce(paymentQuestions[step], { message: paymentPrompt(draft, step) })
     }
     const next = nextPaymentField(draft)
@@ -516,7 +516,7 @@ export default function App() {
     changeTab('care')
     const doc = findCareDocument(activeStay().documents ?? [], documentQuery || documentName, documentType)
     if (!doc) return announce('documentNotFound')
-    setVoiceModal(action === 'explainDocument' ? { type: 'explainDocument', document: doc, gemini: careGemini, simplify: true,
+    setVoiceModal(action === 'explainDocument' ? { type: 'explainDocument', document: doc, gemini: geminiAvailable, simplify: true,
       audible: voice.assistantActive || voiceReadback.current }
       : { type: 'photo', photo: doc.photo, title: doc.type })
     return announce('care', { message: spokenReply || doc.title || t(doc.type) })
@@ -660,7 +660,7 @@ export default function App() {
   }
 
   async function resolveCareVoice(input, allowedActions, captureSignal) {
-    if (!careGemini) return announce('tryAgain')
+    if (!geminiAvailable) return announce('tryAgain')
     const caseId = stateRef.current.active
     careVoiceRequest.current?.abort()
     const controller = new AbortController()
@@ -669,7 +669,7 @@ export default function App() {
     try {
       const result = await fetch('/api/voice-intent', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...input, language: state.language, caseContext: voiceCaseContext(allowedActions) }),
+        body: JSON.stringify({ language: state.language, ...input, caseContext: voiceCaseContext(allowedActions) }),
         signal,
       })
       const { intent, transcript } = result.ok ? await result.json() : {}
@@ -1087,7 +1087,7 @@ export default function App() {
       if (key !== null) return setVoiceModal({ ...modal, draft: { ...modal.draft, amount: applyNumberKey(modal.draft.amount, key) } })
       if (command?.action === 'editPaymentFields') return editPaymentFields(command.fields)
       if (command?.action === 'confirm') return reviewPayment(preparePayment(modal.draft))
-      if (audioResult?.intent?.action === 'answerPaymentField' && voiceModalRef.current.step === 'amount' && !command && parseIndianAmount(heard) === null) {
+      if (!command && audioResult?.intent?.action === 'answerPaymentField' && voiceModalRef.current.step) {
         return applyVoiceAction(audioResult.intent)
       }
       return fillSpokenPayment(heard, command, !audioResult)
@@ -1111,7 +1111,11 @@ export default function App() {
     if (named && findCareDocument(activeStay().documents ?? [], named[1])) {
       return openSpokenDocument({ action: /\bexplain\b/iu.test(heard) ? 'explainDocument' : 'showDocument', documentQuery: named[1] })
     }
-    if (!command) return pendingRef.current ? announce('tryAgain') : resolve()
+    if (!command) {
+      if (pendingRef.current) announce('tryAgain')
+      else void resolve()
+      return false
+    }
     if (modal && !['readExplanation', 'simplifyExplanation', 'choosePhoto'].includes(command.action)) setVoiceModal(null)
     return applyVoiceAction(command)
   }
@@ -1510,7 +1514,7 @@ export default function App() {
             editingId={careEdit?.caseId === stay.id ? careEdit.id : undefined}
             onEdit={(id) => { setCareProfileEditDraft(null); setCareEdit(id ? { caseId: stay.id, id } : null) }}
             onUpdate={(collection, id, patch) => updateCareItem(stay.id, collection, id, patch)}
-            gemini={careGemini}
+            gemini={geminiAvailable}
             onProfile={(fields) => saveCareProfile(stay.id, fields)}
             doctorNoteVersion={doctorNoteVersion} onSaveDoctorNote={(doctorNote) => saveDoctorNote(stay.id, doctorNote)}
             onMedicine={(medicine) => saveMedicine(stay.id, medicine)}

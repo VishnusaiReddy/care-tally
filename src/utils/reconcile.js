@@ -21,6 +21,21 @@ const SCALES = {
   crore: 10000000, crores: 10000000, करोड़: 10000000, కోటి: 10000000, కోట్లు: 10000000,
 }
 
+const romanNumberWords = new Map(Object.entries({
+  shunya: 'शून्य', ek: 'एक', do: 'दो', teen: 'तीन', char: 'चार', chaar: 'चार', panch: 'पाँच', paanch: 'पाँच',
+  chhe: 'छह', chhah: 'छह', saat: 'सात', aath: 'आठ', nau: 'नौ', das: 'दस', bees: 'बीस',
+  tees: 'तीस', chalis: 'चालीस', chaalis: 'चालीस', pachas: 'पचास', pachaas: 'पचास', pachis: 'पच्चीस', pachchis: 'पच्चीस',
+  dedh: 'डेढ़', dhai: 'ढाई', sau: 'सौ', hazar: 'हज़ार', hazaar: 'हज़ार', hajaar: 'हज़ार', karod: 'करोड़',
+  sunna: 'సున్నా', okati: 'ఒకటి', oka: 'ఒక', rendu: 'రెండు', moodu: 'మూడు', mudu: 'మూడు',
+  nalugu: 'నాలుగు', naalugu: 'నాలుగు', aidu: 'ఐదు', aidhu: 'ఐదు', ayidu: 'ఐదు', aaru: 'ఆరు', aru: 'ఆరు',
+  edu: 'ఏడు', yedu: 'ఏడు', enimidi: 'ఎనిమిది', tommidi: 'తొమ్మిది', padi: 'పది', iravai: 'ఇరవై',
+  muppai: 'ముప్పై', nalabhai: 'నలభై', yabhai: 'యాభై', yaabhai: 'యాభై', vanda: 'వంద', vandala: 'వందల',
+  veyyi: 'వేలు', veyi: 'వేలు', velu: 'వేలు', vela: 'వేల', veelu: 'వేలు',
+  laksha: 'లక్ష', lakshalu: 'లక్షలు', lakshala: 'లక్షల', koti: 'కోటి', kotlu: 'కోట్లు',
+}))
+
+export const canonicalNumberWord = (word) => romanNumberWords.get(word) ?? word
+
 const NUMERIC = /^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d{1,2})?$/
 const MAX_AMOUNT = 999_999_999.99
 
@@ -39,7 +54,7 @@ export function parseIndianAmount(value) {
   if (typeof value !== 'string') return null
 
   const clean = normalizeDigits(value).toLowerCase().trim()
-    .replace(/^(?:₹|rs\.?\s*|inr\s*)/u, '').replace(/\s*(?:rupees?|रुपये|रुपए|రూపాయలు|రూ\.?)$/u, '').trim()
+    .replace(/^(?:₹|rs\.?\s*|inr\s*)/u, '').replace(/\s*(?:rupees?|rupay[ea]?|rupey|ro{1,2}pa{1,2}yalu|रुपये|रुपए|రూపాయలు|రూ\.?)$/u, '').trim()
   if (NUMERIC.test(clean)) return parseIndianAmount(Number(clean.replaceAll(',', '')))
   if (!/^[\p{L}\p{M}\d\s,.-]+$/u.test(clean) || /^-|\s-\d/u.test(clean)) return null
 
@@ -47,8 +62,9 @@ export function parseIndianAmount(value) {
   let group = 0
   let lastScale = Infinity
   let previous = 'start'
-  for (const token of clean.replace(/(?<=[\p{L}\p{M}])-(?=\p{L})/gu, ' ').split(/\s+/u)) {
-    if (['and', 'और', 'మరియు'].includes(token) && ['scale', 'hundred'].includes(previous)) continue
+  for (const word of clean.replace(/(?<=[\p{L}\p{M}])-(?=\p{L})/gu, ' ').split(/\s+/u)) {
+    const token = canonicalNumberWord(word)
+    if (['and', 'और', 'aur', 'మరియు', 'mariyu'].includes(token) && ['scale', 'hundred'].includes(previous)) continue
     const scale = Object.hasOwn(SCALES, token) ? SCALES[token] : undefined
     if (scale === 100) {
       if (previous === 'hundred' || group >= 100) return null

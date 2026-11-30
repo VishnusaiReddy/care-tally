@@ -47,7 +47,7 @@ Vite writes the production build to `dist/`. Serve that directory on HTTPS for m
 
 Choose English, हिन्दी, or తెలుగు. Tap **Mic** and grant the browser permission. In streaming mode, speak directly or prefix a command with “Hey Care Tally.” “No,” “Cancel,” and “Close” interrupt the readback and dismiss the current prompt or dialog as soon as the browser recognizes them. “Skip” advances a skippable payment question on interim speech. Give other answers after the prompt finishes. Say “Stop listening” to turn off the mic.
 
-With Gemini configured, the Mic switches to recording when native speech recognition is missing or fails. Tap the Mic again to send the clip. The app also sends after a pause in speech or at eight seconds. Each turn is processed after the clip ends. Tap the Mic in a dialog to record the next answer or to interrupt playback and record “No.” Microphone and camera permissions require localhost or HTTPS on browsers that enforce secure contexts.
+With Gemini configured, Hindi and Telugu start in recording mode. English starts with native recognition when available and switches to recording if recognition fails. Tap the Mic again to send the clip. The app also sends after a pause in speech or at eight seconds. Each turn is processed after the clip ends. Tap the Mic in a dialog to record the next answer or to interrupt playback and record “No.” Microphone and camera permissions require localhost or HTTPS on browsers that enforce secure contexts.
 
 | Task | Say |
 | --- | --- |
@@ -64,7 +64,7 @@ With Gemini configured, the Mic switches to recording when native speech recogni
 | Scan and share discharge | “Scan final bill,” “Capture,” then “Upload.” Review the amount readback and say “Yes” to apply it. “Share summary on WhatsApp” opens the draft. |
 | Change cases or languages | “List my cases,” “Create a new case for Mother,” “Rename this case to Vishnu,” “Load Sample Stay,” or “Speak in Telugu.” |
 
-Hindi examples include “पाँच हज़ार दिए”, “कवर देखें”, and “कैमरा खोलें”. Telugu examples include “ఐదు వేలు చెల్లించాను”, “కవర్ చూడండి”, and “కెమెరా తెరవండి”.
+Hindi examples include “पाँच हज़ार दिए” or “paanch hazaar diye”. Telugu examples include “ఐదు వేలు చెల్లించాను” or “aidhu velu kattanu”. The local parser also accepts “cover choodandi”, “blood report chupinchu”, and replies such as “haan”, “nahin”, “avunu”, and “vaddu”.
 
 ## Tap and keypad fallbacks
 

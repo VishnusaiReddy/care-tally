@@ -1,7 +1,7 @@
-import { normalizeDigits, parseIndianAmount } from './reconcile'
+import { canonicalNumberWord, normalizeDigits, parseIndianAmount } from './reconcile'
 import { detectCategory, stripCategoryTerms } from './categories'
 import { careName, prepareMedicine } from './care'
-import { isNegativeReply } from './voiceReplies'
+import { confirmationReply, isExplicitYesReply, isNegativeReply, isSkipReply } from './voiceReplies'
 
 const RED_FLAG = /\b(?:chest pain|breathless(?:ness)?|(?:difficulty|trouble) breathing|can(?:not|'t) breathe|faint(?:ed|ing)|heavy bleeding)\b|सीने में दर्द|छाती में दर्द|साँस नहीं|सांस नहीं|साँस लेने में|सांस लेने में|बेहोश|बहुत खून|ఛాతి నొప్పి|ఛాతీ నొప్పి|ఊపిరి ఆడ|శ్వాస తీసుకోవడం కష్టం|స్పృహ కోల్పో|అధిక రక్తస్రావం|ఎక్కువ రక్తస్రావం/iu
 const DISTRESS = /\b(?:mental distress|distress|panic attack|suicid\w*|self[- ]harm|harm myself)\b|मानसिक परेशानी|बहुत घबराहट|आत्महत्या|మానసిక ఆందోళన|ఆత్మహత్య/iu
@@ -28,7 +28,6 @@ const pairs = [
 }))
 const fields = Object.entries(fieldLabels).map(([field, label]) => [field, new RegExp(`^(?:set\\s+)?(?:${label})${afterLabel}(.+)$`, 'iu')])
 
-const affirmative = /^(?:yes(?:[, ]+save(?: it)?)?|save(?: it)?|confirm|हाँ|हां|सहेजें|पुष्टि करें|అవును|సేవ్ చేయండి|నిర్ధారించండి)$/iu
 const openCamera = /^(?:open (?:the )?camera|scan (?:my |the )?receipt|take (?:a )?photo|कैमरा खोलें|रसीद स्कैन करें|फ़ोटो लें|फोटो लें|కెమెరా తెరవండి|రసీదు స్కాన్ చేయండి|ఫోటో తీయండి)(?:\s+(?:for )?(?:receipt|रसीद|రసీదు)\s+(.+))?$/iu
 const close = /^(?:close(?: (?:the )?(?:camera|photo|receipt|dialog|modal|preview|keypad|explanation))?|dismiss(?: (?:the )?alert)?|cancel(?: (?:the )?camera)?|बंद करें|अलर्ट हटाएँ|मिटाएँ|మూసివేయండి|హెచ్చరికను మూసివేయండి|రద్దు చేయండి)$/iu
 
@@ -44,7 +43,7 @@ digitValues.set('ఒక', '1')
 
 function recognizedDigits(text) {
   const tokens = normalizeDigits(text).trim().toLowerCase().split(/\s+/u)
-  const digits = tokens.map((word) => (/^\d+$/u.test(word) ? word : digitValues.get(word)))
+  const digits = tokens.map((word) => (/^\d+$/u.test(word) ? word : digitValues.get(canonicalNumberWord(word))))
   return digits.every(Boolean) ? digits.join('') : null
 }
 
@@ -84,9 +83,10 @@ const lastCheckupLabel = /^(?:last checkup|last check-up|पिछली जा�
 const medicineCommand = /^(?:add (?:a )?(?:medicine|med)|दवा जोड़ें|ఔషధం జోడించండి|మందు జోడించండి)\s+(.+?)\s+(\S+)\s+(?:tablets?|pills?|गोली|गोलियाँ|గోళీలు|మాత్రలు)\s+(\S+)\s+(?:daily|per day|a day|रोज़|रोज|प्रतिदिन|రోజూ|రోజుకు|ప్రతిరోజూ)(?:\s+(.*))?$/iu
 const careDocumentKind = '(prescriptions?|slip|(?:lab |test )?reports?|test|scan|नुस्खा|पर्ची|प्रिस्क्रिप्शन|(?:लैब )?रिपोर्ट|ప్రిస్క్రిప్షన్|(?:ల్యాబ్ )?రిపోర్ట్|నివేదిక)'
 const prescriptionKind = /^(?:prescriptions?|slip|नुस्खा|पर्ची|प्रिस्क्रिप्शन|ప్రిస్క్రిప్షన్)$/iu
-const viewCareDocument = new RegExp(`^(?:(open|show|explain|read|find|give me|दिखाएँ|समझाएँ|చూపించండి|వివరించండి)\\s+)?(?:(?:my|the|मेरी|मेरा|నా)\\s+)?(?:(.+?)\\s+)?${careDocumentKind}(?:\\s+(दिखाएँ|खोलें|समझाएँ|చూపించండి|తెరవండి|వివరించండి))?(?:\\s+in (?:simple|plain) (?:language|words))?$`, 'iu')
-const recentDocument = /^(?:latest|last|new|newest|recent|most recent|आखिरी|पिछली|नई|చివరి|కొత్త)$/iu
-const untitledReport = /^(?:blood|lab|blood test|test|scan|medical|रक्त|खून|రక్త)$/iu
+const documentVerb = 'दिखाएँ|दिखाएं|दिखाओ|खोलें|खोलो|समझाएँ|समझाएं|समझाओ|చూపించండి|చూపించు|తెరవండి|తెరువు|వివరించండి|వివరించు'
+const viewCareDocument = new RegExp(`^(?:(open|show|explain|read|find|give me|${documentVerb})\\s+)?(?:(?:my|the|मेरी|मेरा|నా)\\s+)?(?:(.+?)\\s+)?${careDocumentKind}(?:\\s+(${documentVerb}))?(?:\\s+in (?:simple|plain) (?:language|words))?$`, 'iu')
+const recentDocument = /^(?:latest|last|new|newest|recent|most recent|आखिरी|पिछली|नई|చివరి|కొత్త|తాజా|akhiri|aakhiri|pichli|nayi|chivari|kotta|taaja|taja)$/iu
+const untitledReport = /^(?:blood|lab|blood test|test|scan|medical|रक्त|खून|రక్త|రక్తం|khoon|khun|raktam)$/iu
 
 export function findCareDocument(documents, query, requestedType) {
   const normalized = (value) => careName(value).normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
@@ -98,11 +98,12 @@ export function findCareDocument(documents, query, requestedType) {
   if (!text || recentDocument.test(text)) return candidates[0]
   const exact = candidates.find(({ title }) => normalized(title) === text)
   if (exact) return exact
-  const keyword = kind ? text.slice(0, kind.index).trim() : text
+  const keyword = (kind ? text.slice(0, kind.index).trim() : text).replace(/\s+(?:की|ki|ka)$/u, '')
   if (!keyword || recentDocument.test(keyword)) return candidates[0]
   return candidates.find(({ title }) => normalized(title) === keyword)
     ?? candidates.find(({ title }) => keyword.split(' ').every((word) => normalized(title).split(' ').some((part) => part.startsWith(word))))
-    ?? (/^blood(?: test)?$/u.test(keyword) ? candidates.find(({ title }) => /\b(?:blood|cbc|fbc|ha?emoglobin|ha?ematology)\b/u.test(normalized(title))) : undefined)
+    ?? (/^(?:blood(?: test)?|रक्त|खून|రక్త|రక్తం|khoon|khun|raktam)$/u.test(keyword)
+      ? candidates.find(({ title }) => /\b(?:blood|cbc|fbc|ha?emoglobin|ha?ematology)\b/u.test(normalized(title))) : undefined)
     ?? (type === 'labReport' && untitledReport.test(keyword) ? candidates[0] : undefined)
 }
 const careCaptureDocument = new RegExp(`^(?:scan|capture|स्कैन करें|స్కాన్ చేయండి)\\s+${careDocumentKind}(?:\\s+(?:(?:for|named|called|के लिए|కోసం)\\s+)?(.+))?$`, 'iu')
@@ -283,10 +284,67 @@ function paymentFieldEdit(text) {
   return fields ? { action: 'editPaymentFields', fields } : null
 }
 
+const showRegional = 'dikhao|dikhayen?|dikhaiye|batao|batayen?|bataiye|ch(?:u|uu|oo)(?:pinch|d)(?:u|andi)'
+const openRegional = 'kholo|khol(?:iye|en)|terav(?:u|andi)|teruvu'
+const performRegional = 'karo|kijiye|karen|kar(?: do| dijiye)|chey+(?:i|andi)|cheyyi'
+const removeRegional = 'hatao|hataiye|hataen|mitao|mitaiye|mitaen|tolaginch(?:u|andi)'
+const commandsInRomanScript = [
+  [`^(english|hindi|telugu) (?:mein? (?:bolo|boliye|bolen)|me bolo|lo ma{1,2}tla{1,2}d(?:u|andi)|enchukondi)$`, '$1'],
+  [`^(?:suno mat|sunna band (?:${performRegional})|vinadam aapandi|vinadam aapu)$`, 'stop listening'],
+  [`^(?:payment|bhugtaan|che[l]+limpu) (?:add (?:${performRegional})|jodo|jodiye|jodinch(?:u|andi))$`, 'add payment'],
+  [`^(?:payments|bhugtaan|chellimpulu|ledger) (?:${showRegional}|${openRegional})$`, 'show payments'],
+  [`^(?:last payment|pichl[ae] payment|chivari payment) (?:undo|wapas|vaapas)(?: (?:${performRegional}|lo|lijiye))?$`, 'undo last payment'],
+  [`^(?:payment|bhugtaan|chellimpu) (.+) (?:delete (?:${performRegional})|${removeRegional})$`, 'delete payment $1'],
+  [`^payment (.+) (?:edit|change) (?:${performRegional})$`, 'edit payment $1'],
+  [`^(?:aaj kitna (?:kharch kiya|diya)|aaj ka total|ee ?roju enta (?:kharchu chesanu|kattanu)|ee ?roju total)$`, 'total paid today'],
+  [`^(?:cover|insurance|bima|beema) (?:${showRegional}|${openRegional}|check (?:${performRegional}))$`, 'check cover'],
+  [`^(?:bima kitna bacha hai|beema entha migilindi|bima enta migilindi)$`, 'check cover'],
+  [`^(?:bima rashi|beema mottam|total insurance)(?: is| hai| set)? (.+)$`, 'total insurance $1'],
+  [`^(?:claimed amount|claim amount|dawa rashi|claim mottam) (.+)$`, 'amount claimed $1'],
+  [`^(?:insurance claim|bima claim|beema claim) (.+) (?:record|add) (?:${performRegional})$`, 'record insurance claim $1'],
+  [`^(?:scheme|schemes|yojana|pathakalu) (?:${showRegional}|${openRegional})$`, 'read schemes'],
+  [`^(pm[ -]?jay|(?:ayushman )?vay vandana) (?:ke baare mein |gurinchi )?(?:${showRegional}|cheppandi)$`, 'read $1'],
+  [`^(?:counter(?: card)?|discharge(?: card)?|final bill|chivari bill) (?:${showRegional}|${openRegional}|check (?:${performRegional}))$`, 'open counter card'],
+  [`^(?:antim bill|aakhri bill|chivari bill) (.+)$`, 'final bill $1'],
+  [`^(?:hospital ki katauti|katauti|aasupatri tagginchina mottam) (.+)$`, 'advance deducted $1'],
+  [`^(?:final bill|discharge bill|bill) scan (?:${performRegional})$`, 'scan final bill'],
+  [`^(?:discharge summary )?whatsapp (?:par|pe|lo) (?:bhejo|bhejiye|bhejen|pampu|pampandi|share (?:${performRegional}))$`, 'share to whatsapp'],
+  [`^(?:care(?: and meds)?|dekhbhaal|samrakshana|medicines|dawai|mandulu) (?:${showRegional}|${openRegional})$`, 'open care'],
+  [`^(?:doctor(?: ke nirdesh| suchanalu| note)|doctor instructions)(?: (?:padho|padhiye|padhen|chadavandi|chaduvu|${showRegional}))?$`, 'read doctor instructions'],
+  [`^(?:doctor(?: ke nirdesh| suchanalu| note)|doctor instructions) (?:clear (?:${performRegional})|${removeRegional})$`, 'clear doctor note'],
+  [`^(?:doctor ne kaha|doctor chepparu|doctor suchanalu)[:\\s]+(.+)$`, 'doctor said $1'],
+  [`^(?:hospital ka naam|aspataal ka naam|aasupatri peru|hospital peru) (.+)$`, 'hospital name $1'],
+  [`^doctor (?:ka naam|peru) (.+)$`, 'doctor name $1'],
+  [`^care profile save (?:${performRegional})$`, 'save care profile'],
+  [`^(?:mandulu|medicines|dawai) (?:chadavandi|chaduvu|padho|padhiye|padhen)$`, 'read medicines'],
+  [`^(?:dawai|dava|mandu|medicine) (?:jodo|jodiye|jodinch(?:u|andi)|add (?:${performRegional})) (.+)$`, 'add medicine $1'],
+  [`^(?:(?:meri|mera|naa) )?(.*(?:report|prescription|slip|scan)) (?:samjhao|samjhaiye|vivarinch(?:u|andi))$`, 'explain $1'],
+  [`^(?:(?:meri|mera|naa) )?(.*(?:report|prescription|slip|scan)) (?:${showRegional}|${openRegional})$`, 'show $1'],
+  [`^(?:receipt|raseed|rasidu)(?: (.+?))? (?:${showRegional}|${openRegional})$`, 'show receipt $1'],
+  [`^(?:camera|kaimara) (?:${openRegional}|open (?:${performRegional}))$`, 'open camera'],
+  [`^(?:photo (?:lo|lijiye|teeyi|teeyandi|tiyandi)|capture (?:${performRegional}))$`, 'take photo'],
+  [`^(?:photo (?:save|upload)|upload) (?:${performRegional})$`, 'save photo'],
+  [`^(?:naya|nayaa|kotha|kottha|kotta) case (?:banao|banaye[n]?|banaiye|create (?:${performRegional}))(?: (.+))?$`, 'new case named $1'],
+  [`^(.+) case (?:${openRegional}|switch (?:${performRegional}))$`, 'switch to $1'],
+  [`^case (.+) (?:${openRegional}|switch (?:${performRegional}))$`, 'switch to $1'],
+  [`^(?:is |ee )?case (?:ka naam badlo|peru marchandi|rename (?:${performRegional}))(?: (.+))?$`, 'rename case $1'],
+  [`^sample (?:stay|case) load (?:${performRegional})$`, 'load sample stay'],
+  [`^(?:case|stay)(?: (.+?))? (?:delete (?:${performRegional})|${removeRegional})$`, 'delete case $1'],
+].map(([pattern, command]) => [new RegExp(pattern, 'iu'), command])
+
+function normalizeCommand(text) {
+  for (const [pattern, command] of commandsInRomanScript) {
+    if (!pattern.test(text)) continue
+    const rewritten = text.replace(pattern, command).trim()
+    return rewritten === 'new case named' ? 'new case' : rewritten
+  }
+  return text
+}
+
 export function speechAction(raw, { camera = null, pending = false, editingPayment = false, deletion = null, receiptAssignment = false, careCapture = false } = {}) {
-  const text = raw.normalize('NFC').trim().replace(/[.!?।,;]+$/u, '')
+  const text = normalizeCommand(raw.normalize('NFC').trim().replace(/[.!?।,;]+$/u, '')
     .replace(/^(?:(?:hey|hi|okay|ok)[ ,]+care\s*tally|हे केयर टैली|హే కేర్ ట్యాలీ)[\s,!.:–-]*/iu, '').trim()
-    .replace(/^(?:hey|please)[\s,]+/iu, '').trim()
+    .replace(/^(?:hey|please)[\s,]+/iu, '').trim())
   if (/^(?:stop listening|(?:stop|pause) (?:the )?assistant|सुनना बंद करें|వినడం ఆపండి)$/iu.test(text)) return { action: 'stop' }
   if (camera) return cameraAction(text, camera) ?? (/^(?:choose|pick|select) (?:a |the )?(?:photo|image|file)$/iu.test(text) ? { action: 'choosePhoto' } : null)
   if (receiptAssignment) {
@@ -297,15 +355,16 @@ export function speechAction(raw, { camera = null, pending = false, editingPayme
   }
   if (deletion && (isNegativeReply(text) || close.test(text))) return { action: 'rejectDeletion' }
   if (deletion === 'confirm') {
-    return /^(?:yes|हाँ|हां|అవును)$/iu.test(text) ? { action: 'confirmDeletion' } : null
+    return isExplicitYesReply(text) ? { action: 'confirmDeletion' } : null
   }
   if (deletion === 'choose') {
     const number = spokenAmount(text.replace(/^delete\s+/iu, '').replace(paymentNumberLabel, ''))
     return Number.isInteger(number) && number > 0 ? { action: 'chooseDeletion', number } : null
   }
   if (!text) return { action: 'help' }
-  if (pending && affirmative.test(text)) return { action: 'confirm' }
+  if (pending && confirmationReply(text, 'value') === 'confirmValue') return { action: 'confirm' }
   if (pending && isNegativeReply(text)) return { action: 'cancel' }
+  if (editingPayment && isSkipReply(text)) return { action: 'skip' }
   if (close.test(text)) return { action: 'close' }
   if (editingPayment) {
     if (/^(?:review (?:the )?payment|review|preview payment)$/iu.test(text)) return { action: 'confirm' }
@@ -329,7 +388,7 @@ export function speechAction(raw, { camera = null, pending = false, editingPayme
   const careEdit = careEdits(text)
   if (careEdit) return careEdit
   const document = text.match(viewCareDocument)
-  if (document && (document[1] || document[4])) return { action: /^(?:explain|read|समझाएँ|వివరించండి)$/iu.test(document[1] ?? document[4]) ? 'explainDocument' : 'showDocument',
+  if (document && (document[1] || document[4])) return { action: /^(?:explain|read|समझाएँ|समझाएं|समझाओ|వివరించండి|వివరించు)$/iu.test(document[1] ?? document[4]) ? 'explainDocument' : 'showDocument',
     documentQuery: [document[2], document[3]].filter(Boolean).join(' '), documentName: document[2],
     documentType: prescriptionKind.test(document[3]) ? 'prescription' : 'labReport' }
   if (/^(?:undo(?: (?:the )?(?:last )?payment)?|पिछला भुगतान वापस लें|भुगतान वापस लें|చివరి చెల్లింపును రద్దు చేయండి|చెల్లింపు రద్దు చేయండి)$/iu.test(text)) return { action: 'undoPayment' }
@@ -415,13 +474,22 @@ export function speechAction(raw, { camera = null, pending = false, editingPayme
   // A save request bundled with a new payment is part of the draft, not a reply to its readback.
   let payment = text.replace(/(?:[,;]\s*|\s+and\s+|\s+और\s+|\s+మరియు\s+)(?:save(?: it)?|confirm|सहेजें|पुष्टि करें|సేవ్ చేయండి|నిర్ధారించండి)$/iu, '')
     .replace(/^(?:log|record)\s+/iu, '')
-  const hinglish = payment.match(/^(?:(?:maine|मैंने)\s+)?(?:(kal|aaj|कल|आज)\s+)?(\p{N}[\p{N},.]*)\s+(.+?)\s+(?:ko|को)\s+(?:diya|diye|chukaya|दिया|दिए|चुकाए)$/iu)
-  const tenglish = payment.match(/^(.+?)(?:\s+(?:ki|ku)|కి|కు)\s+(\p{N}[\p{N},.]*)\s+(?:kattanu|kattam|ichanu|కట్టాను|ఇచ్చాను|చెల్లించాను)$/iu)
-  if (hinglish || tenglish) {
-    const recipient = careName(hinglish?.[3] ?? tenglish[1])
-    const amount = spokenAmount((hinglish ?? tenglish)[2])
-    if (amount > 0) return { action: 'payment', amount, receipt: '', recipient, category: detectCategory(recipient),
-      ...(/^(?:kal|कल)$/iu.test(hinglish?.[1] ?? '') && { dayOffset: -1 }) }
+  const hinglish = payment.match(/^(?:(?:maine|मैंने)\s+)?(?:(kal|aaj|कल|आज)\s+)?(.+?)\s+(?:ko|को)\s+(?:diya|diye|chukaya|दिया|दिए|चुकाए)$/iu)
+  if (hinglish) {
+    const words = hinglish[2].split(/\s+/u)
+    for (let split = words.length - 1; split > 0; split -= 1) {
+      const amount = spokenAmount(words.slice(0, split).join(' '))
+      if (!(amount > 0)) continue
+      const recipient = careName(words.slice(split).join(' '))
+      return { action: 'payment', amount, receipt: '', recipient, category: detectCategory(recipient),
+        ...(/^(?:kal|कल)$/iu.test(hinglish[1] ?? '') && { dayOffset: -1 }) }
+    }
+  }
+  const tenglish = payment.match(/^(?:nenu\s+)?(.+?)(?:\s+(?:ki|ku)|కి|కు)\s+(.+?)\s+(?:kattanu|kattam|ichanu|icchanu|chellinchanu|కట్టాను|ఇచ్చాను|చెల్లించాను)$/iu)
+  if (tenglish) {
+    const amount = spokenAmount(tenglish[2])
+    const recipient = careName(tenglish[1])
+    if (amount > 0) return { action: 'payment', amount, receipt: '', recipient, category: detectCategory(recipient) }
   }
   const source = payment.match(fundingSuffix)
   const beforeSource = source && payment.slice(0, source.index).replace(/[,;]\s*$/u, '')
@@ -432,7 +500,7 @@ export function speechAction(raw, { camera = null, pending = false, editingPayme
   const receipt = payment.match(receiptLabel)
   if (receipt) payment = payment.slice(0, receipt.index).replace(/[,;]\s*$/u, '')
   payment = payment.replace(/^(?:(?:i|we|मैंने|हमने|maine|నేను|మేము|nenu)\s+)?(?:paid|pay|payment of|advance(?: of)?|भुगतान|अग्रिम|చెల్లింపు)\s+|^(?:मैंने|हमने|maine|నేను|మేము|nenu)\s+/iu, '')
-    .replace(/\s+(?:paid|दिए|दिया|चुकाए|का भुगतान किया|చెల్లించాను|చెల్లించాం)$/iu, '')
+    .replace(/\s+(?:paid|diye|diya|chukaya|दिए|दिया|चुकाए|का भुगतान किया|kattanu|kattam|ichanu|icchanu|chellinchanu|చెల్లించాను|చెల్లించాం|కట్టాను|ఇచ్చాను)$/iu, '')
   const person = payment.match(personLabel)
   const hasPerson = person && (!/^for\s+/iu.test(person[0].trim()) || !detectCategory(person[1]))
   const name = hasPerson ? paymentPerson(person[1]) : undefined
