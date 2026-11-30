@@ -98,6 +98,7 @@ function mockRecorder({ deferStart = false } = {}) {
 it.each([null, 'network', 'not-allowed', 'service-not-allowed', 'audio-capture', 'aborted'])(
   'records a mobile command and handles its transcript through the cancellation path (%s)', async (failure) => {
     if (!failure) vi.stubGlobal('SpeechRecognition', undefined)
+    vi.stubGlobal('Audio', undefined)
     const { getUserMedia, track } = mockRecorder()
     const api = vi.fn(async (path) => {
       if (path === '/api/capabilities') return Response.json({ gemini: true })
@@ -232,6 +233,7 @@ it.each([
   { language: 'hi', command: 'देखभाल और दवाएँ खोलो', transcript: 'मेरी देखभाल वाली जानकारी कहाँ है', spokenReply: 'देखभाल की जानकारी खोल रही हूँ।' },
   { language: 'te', command: 'కేర్ అండ్ మెడ్స్ తెరువు', transcript: 'నా సంరక్షణ వివరాలు ఎక్కడ ఉన్నాయి', spokenReply: 'మీ సంరక్షణ వివరాలు తెరుస్తున్నాను.' },
 ])('streams $language first with Gemini enabled and records only after native recognition fails', async ({ language, command, transcript, spokenReply }) => {
+  vi.stubGlobal('Audio', undefined)
   const { getUserMedia, track } = mockRecorder()
   const nativeStart = vi.spyOn(TestRecognition.prototype, 'start')
   vi.stubGlobal('SpeechRecognition', undefined)
@@ -334,6 +336,7 @@ it.each([
   { language: 'te', payment: '5000 సురేష్ కి ఇచ్చాను', confirm: 'అవును', recipient: 'సురేష్' },
 ])('automatically records the next $language payment turn and confirms it', async ({ language, payment, confirm, recipient }) => {
   vi.stubGlobal('SpeechRecognition', undefined)
+  vi.stubGlobal('Audio', undefined)
   const { getUserMedia, finishClip, track } = mockRecorder()
   const turns = [payment, confirm]
   const api = vi.fn(async (path) => {
@@ -359,7 +362,78 @@ it.each([
   expect(track.stop).toHaveBeenCalledTimes(2)
 })
 
-it('dismisses a speaking alert on interim Close without waiting for its final result', () => {
+it('drops an active recorder clip before TTS and restarts capture after cooldown', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('SpeechRecognition', undefined)
+  const { getUserMedia, track } = mockRecorder()
+  const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }
+  vi.stubGlobal('speechSynthesis', speech)
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text } })
+  const api = vi.fn(async () => Response.json({ gemini: true }))
+  vi.stubGlobal('fetch', api)
+  let t
+  await act(async () => { t = renderApp('en', makeSample(translator('en'))) })
+  await act(async () => click(t('mic'), document.querySelector('.thumb-dock')))
+  const remove = document.querySelector('button[aria-label^="Delete ₹"]')
+  await act(async () => remove.click())
+  expect(track.stop).toHaveBeenCalledOnce()
+  expect(track.stop.mock.invocationCallOrder[0]).toBeLessThan(speech.speak.mock.invocationCallOrder[0])
+  const [utterance] = speech.speak.mock.lastCall
+  act(() => {
+    utterance.onend()
+    vi.advanceTimersByTime(599)
+  })
+  expect(getUserMedia).toHaveBeenCalledOnce()
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(getUserMedia).toHaveBeenCalledTimes(2)
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/capabilities'])
+})
+
+it('waits for cloud audio and the cooldown before recording again and drops its transcribed echo', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('SpeechRecognition', undefined)
+  const { getUserMedia, finishClip } = mockRecorder()
+  const players = []
+  vi.stubGlobal('Audio', class {
+    constructor() { players.push(this) }
+    play = vi.fn(async () => {})
+    pause = vi.fn()
+  })
+  const turns = ['Paid 5000 at billing receipt 7777', 'No', 'Yup']
+  vi.stubGlobal('fetch', vi.fn(async (path) => {
+    if (path === '/api/capabilities') return Response.json({ gemini: true })
+    if (path === '/api/speak') return Response.json({ audio: 'YXVkaW8=' })
+    return Response.json({ transcript: turns.shift() })
+  }))
+  let t
+  await act(async () => { t = renderApp('en') })
+  await act(async () => click(t('mic'), document.querySelector('.thumb-dock')))
+  await act(async () => {
+    finishClip()
+    await vi.waitFor(() => expect(players[0]?.play).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(500)
+  })
+  expect(getUserMedia).toHaveBeenCalledOnce()
+  await act(async () => {
+    players[0].onended()
+    await vi.advanceTimersByTimeAsync(599)
+  })
+  expect(getUserMedia).toHaveBeenCalledOnce()
+  await act(async () => vi.advanceTimersByTimeAsync(100))
+  expect(getUserMedia).toHaveBeenCalledTimes(2)
+  await act(async () => {
+    finishClip()
+    await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(3))
+  })
+  expect(savedEntries()).toEqual([])
+  expect(document.querySelector('.stage-review')).toBeTruthy()
+  await act(async () => {
+    finishClip()
+    await vi.waitFor(() => expect(savedEntries()).toMatchObject([{ amount: 5000, receipt: '7777' }]))
+  })
+})
+
+it('ignores interim Close during a speaking alert and retains the on-screen dismissal', () => {
   const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }
   vi.stubGlobal('speechSynthesis', speech)
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text } })
@@ -368,6 +442,8 @@ it('dismisses a speaking alert on interim Close without waiting for its final re
   click('Emergency 108', document.querySelector('.thumb-dock'))
   expect(dialog()).toBeTruthy()
   speak('Close', false)
+  expect(dialog()).toBeTruthy()
+  click(t('dismiss'), dialog())
   expect(dialog()).toBeNull()
   expect(speech.cancel).toHaveBeenCalled()
   speak('Close')
@@ -445,24 +521,22 @@ it.each(cases)('speaks the next payment question and resumes the mic in $languag
     expect(utterance.text).toContain(t(key))
     act(() => {
       utterance.onend()
-      vi.advanceTimersByTime(250)
+      vi.advanceTimersByTime(600)
     })
     expect(document.querySelector('.voice-status').textContent).toBe(t('listening'))
+    act(() => vi.advanceTimersByTime(4400))
   }
   speak(paid)
   finishPrompt('askPaidTo')
   speak(t('payeeBilling'))
   finishPrompt('askPaymentHospital')
   speak(skips[0], false)
+  speak(skips[0])
   finishPrompt('askPaymentName')
-  speak(skips[0])
   expect(question()).toBe(t('askPaymentName'))
-  speak(skips[0], false)
-  expect(question()).toBe(t('askPaymentName'))
-  speak(skips[0])
   speak(skips[1], false)
-  finishPrompt('askPaymentReceipt')
   speak(skips[1])
+  finishPrompt('askPaymentReceipt')
   speak(skips[2], false)
   finishPrompt('askFunding')
 })

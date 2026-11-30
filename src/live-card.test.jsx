@@ -269,7 +269,7 @@ it('cancels Delete payment when onresult supplies a bare No transcript', async (
   expect(savedEntries()).toEqual(original)
 })
 
-it.each(['deletion', 'preview'])('handles an interim No during the spoken %s prompt', (flow) => {
+it.each(['deletion', 'preview'])('ignores replies during the spoken %s prompt and accepts a fresh reply after cooldown', (flow) => {
   vi.useFakeTimers()
   try {
     const speech = { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ lang: 'en-IN', localService: true }] }
@@ -285,8 +285,18 @@ it.each(['deletion', 'preview'])('handles an interim No during the spoken %s pro
     expect(savedEntries()).toEqual(original)
     recognition.results.push(Object.assign([{ transcript: 'No' }], { isFinal: false }))
     act(() => recognition.onresult({ results: recognition.results }))
-    expect(speech.cancel).toHaveBeenCalled()
-    expect(document.querySelector('dialog[open]')).toBeNull()
+    expect(speech.cancel).not.toHaveBeenCalled()
+    expect(savedEntries()).toEqual(original)
+    const [utterance] = speech.speak.mock.lastCall
+    act(() => {
+      utterance.onend()
+      vi.advanceTimersByTime(599)
+    })
+    speak('Yes')
+    expect(savedEntries()).toEqual(original)
+    act(() => vi.advanceTimersByTime(1))
+    expect(document.querySelector('.voice-status').textContent).toBe('Listening…')
+    speak('Nope')
 
     if (flow === 'deletion') {
       expect(document.querySelector('dialog[open]')).toBeNull()
@@ -296,12 +306,6 @@ it.each(['deletion', 'preview'])('handles an interim No during the spoken %s pro
       expect(document.querySelector('.live-card .live-prompt').textContent).toBe(translator('en')('notSaved'))
     }
     expect(savedEntries()).toEqual(original)
-    const [utterance] = speech.speak.mock.lastCall
-    act(() => {
-      utterance.onend()
-      vi.advanceTimersByTime(250)
-    })
-    expect(document.querySelector('.voice-status').textContent).toBe('Listening…')
   } finally {
     vi.useRealTimers()
   }
@@ -617,6 +621,7 @@ it('labels, renames, and deletes a saved document by voice and inline', async ()
 })
 
 it('uses configured Gemini for an unmatched Care phrase and applies the scoped intent', async () => {
+  vi.stubGlobal('Audio', undefined)
   const request = vi.fn(async (path) => Response.json(path === '/api/capabilities' ? { gemini: true }
     : { intent: { action: 'careProfile', field: 'hospitalName', value: 'Apollo' } }))
   vi.stubGlobal('fetch', request)
@@ -657,13 +662,15 @@ it('speaks navigation, the matching prescription, the local total, and a custom 
       expect(utterance.text).toBe(text)
       act(() => {
         utterance.onend()
-        vi.advanceTimersByTime(250)
+        vi.advanceTimersByTime(600)
       })
     }
 
     await act(async () => speak('open care'))
     expect(document.querySelector('.segments [aria-pressed="true"]').textContent).toBe('Care & Meds')
     expectSpoken('Care & Meds')
+    await act(async () => speak('Okay and'))
+    expect(headline()).toBe('Care & Meds')
     speak('open my hair prescription')
     const dialog = document.querySelector('dialog[open]')
     expect(dialog.querySelector('img').getAttribute('src')).toBe(photo)

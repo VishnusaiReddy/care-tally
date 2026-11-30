@@ -660,7 +660,7 @@ export default function App() {
     }
   }
 
-  async function resolveCareVoice(input, allowedActions, captureSignal) {
+  async function resolveCareVoice(input, allowedActions, captureSignal, acceptTranscript) {
     if (!geminiAvailable) return announce('tryAgain')
     const caseId = stateRef.current.active
     careVoiceRequest.current?.abort()
@@ -680,7 +680,8 @@ export default function App() {
           announce('tryAgain')
           return false
         }
-        handleSpoken(transcript, true, false, { intent })
+        if (!acceptTranscript(transcript)) return false
+        handleSpoken(transcript, true, { intent })
         return true
       }
       if (!intent || (allowedActions && !allowedActions.includes(intent.action))) return announce('tryAgain')
@@ -694,9 +695,9 @@ export default function App() {
     announce('tryAgain')
   }
 
-  async function resolveAudioVoice(input, signal) {
+  async function resolveAudioVoice(input, signal, acceptTranscript) {
     voiceReadback.current = true
-    try { return await resolveCareVoice(input, undefined, signal) }
+    try { return await resolveCareVoice(input, undefined, signal, acceptTranscript) }
     finally { voiceReadback.current = false }
   }
 
@@ -995,8 +996,8 @@ export default function App() {
     setAlert(null)
   }
 
-  function handleSpoken(heard, final, interruptOnly = false, audioResult) {
-    const urgent = interruptOnly || voiceModalRef.current.modal?.type === 'nameCareDocument' ? null : safetyAlert(heard)
+  function handleSpoken(heard, final, audioResult) {
+    const urgent = voiceModalRef.current.modal?.type === 'nameCareDocument' ? null : safetyAlert(heard)
     if ((urgent === 'emergency' || (urgent && final)) && !['saveDoctorNote', 'appendDoctorNote'].includes(speechAction(heard)?.action)) {
       careVoiceRequest.current?.abort()
       runAlert(urgent)
@@ -1026,7 +1027,7 @@ export default function App() {
         return true
       }
     }
-    if (interruptOnly || !final) return
+    if (!final) return
     careVoiceRequest.current?.abort()
     function resolve(allowedActions) {
       if (!audioResult) return resolveCareVoice({ text: heard }, allowedActions)

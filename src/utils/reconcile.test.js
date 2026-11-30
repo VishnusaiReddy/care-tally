@@ -352,31 +352,49 @@ describe('continuous Web Speech loop', () => {
     loop.dispose()
   })
 
-  it('keeps the mic open for interim barge-in and ignores the consumed final transcript', () => {
+  it.each(['onend', 'onerror'])('hard-mutes recognition until 600 ms after TTS %s', (event) => {
     vi.useFakeTimers()
     try {
-      const { recognition, synthesis, onStatus, onHeard, loop, result } = voiceHarness()
-      onHeard.mockImplementation((text) => {
-        if (text === 'No') {
-          loop.interrupt()
-          return true
-        }
-      })
+      const { recognition, synthesis, onStatus, onTranscript, onHeard, loop, result } = voiceHarness()
       loop.start()
       recognition.onstart()
-      loop.speak('Say Yes to save, or No to edit.')
+      let results = []
+      const emit = (text, final = true) => {
+        if (results.at(-1)?.isFinal === false) results.pop()
+        results.push(result(text, final))
+        recognition.onresult({ results })
+      }
+      emit('Old transcript', false)
+      onHeard.mockClear()
+      loop.speak('Hospital advance: ₹5,000')
       expect(onStatus).toHaveBeenLastCalledWith({ status: 'speaking', assistantActive: true })
-      expect(recognition.abort).not.toHaveBeenCalled()
+      expect(recognition.abort).toHaveBeenCalledOnce()
+      expect(recognition.abort.mock.invocationCallOrder[0]).toBeLessThan(synthesis.speak.mock.invocationCallOrder[0])
+      expect(onTranscript).toHaveBeenLastCalledWith(null)
       const [utterance] = synthesis.speak.mock.calls[0]
-      expect(utterance.text).toContain('Say Yes')
-      recognition.onresult({ results: [result('No', false)] })
-      expect(onHeard).toHaveBeenCalledWith('No', false, true)
-      expect(synthesis.cancel).toHaveBeenCalledOnce()
-      expect(onStatus).toHaveBeenLastCalledWith({ status: 'listening', assistantActive: true })
-      recognition.onresult({ results: [result('No', true)] })
-      expect(onHeard).toHaveBeenCalledOnce()
-      utterance.onend()
+      emit('No', false)
+      recognition.onend()
+      vi.advanceTimersByTime(1000)
       expect(recognition.start).toHaveBeenCalledOnce()
+      utterance[event]()
+      vi.advanceTimersByTime(599)
+      emit('Open Care')
+      expect(recognition.start).toHaveBeenCalledOnce()
+      expect(onHeard).not.toHaveBeenCalled()
+      expect(onTranscript).toHaveBeenLastCalledWith(null)
+      vi.advanceTimersByTime(1)
+      expect(recognition.start).toHaveBeenCalledTimes(2)
+      results = []
+      emit('hospital advance 5000')
+      emit('advance 5000 now please', false)
+      expect(onHeard).not.toHaveBeenCalled()
+      expect(onTranscript).toHaveBeenLastCalledWith(null)
+      emit('Open Care')
+      expect(onHeard).toHaveBeenCalledExactlyOnceWith('Open Care', true)
+      expect(onTranscript).toHaveBeenLastCalledWith({ text: 'Open Care', interim: false })
+      vi.advanceTimersByTime(3400)
+      emit('hospital advance 5000')
+      expect(onHeard).toHaveBeenLastCalledWith('hospital advance 5000', true)
       loop.dispose()
     } finally {
       vi.useRealTimers()
