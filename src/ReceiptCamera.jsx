@@ -7,13 +7,17 @@ const prompts = {
   opening: 'cameraOpening', live: 'cameraReady', preview: 'cameraPreview', unavailable: 'cameraUnavailable',
 }
 
-export default function ReceiptCamera({ ref, t, target, transcript, onClose, onPrompt, onUpload }) {
+export default function ReceiptCamera({ ref, t, target, transcript, onClose, onPrompt, onUpload, onPhotoReady, documentType }) {
   const [state, setState] = useState({ phase: 'opening' })
   const [error, setError] = useState(null)
   const current = useRef(state)
   const stream = useRef(null)
   const video = useRef(null)
   const request = useRef(0)
+
+  function phasePrompt(phase) {
+    return documentType && phase !== 'opening' ? `${prompts[phase]}Document` : prompts[phase]
+  }
 
   function releaseVideo() {
     stream.current?.getTracks().forEach((track) => track.stop())
@@ -22,11 +26,12 @@ export default function ReceiptCamera({ ref, t, target, transcript, onClose, onP
   }
 
   function transition(phase, image) {
+    if (phase === 'preview' && onPhotoReady) return onPhotoReady(image)
     const next = { phase, image }
     current.current = next
     setState(next)
     setError(null)
-    if (phase !== 'opening') onPrompt(prompts[phase])
+    if (phase !== 'opening') onPrompt(phasePrompt(phase))
   }
 
   function reportError(key, speak = onPrompt) {
@@ -98,21 +103,21 @@ export default function ReceiptCamera({ ref, t, target, transcript, onClose, onP
   useImperativeHandle(ref, () => ({
     phase: () => current.current.phase,
     capture, retake, upload,
-    hint: () => onPrompt(prompts[current.current.phase]),
+    hint: () => onPrompt(phasePrompt(current.current.phase)),
   }))
 
   const { phase, image } = state
-  return <Modal title={t('camera')} t={t} onClose={onClose}>
-    <p className="camera-target">{target ? t('photoTarget', { amount: money.format(target.amount) }) : t('noPhotoTarget')}
+  return <Modal title={t(documentType ?? 'camera')} t={t} onClose={onClose}>
+    {!documentType && <p className="camera-target">{onPhotoReady ? t('cameraChooseAfter') : target ? t('photoTarget', { amount: money.format(target.amount) }) : t('noPhotoTarget')}
       {target?.receipt && <span className="numeric"> · {target.receipt}</span>}
-    </p>
+    </p>}
     {transcript && <p className="live-prompt">{transcript}</p>}
     <video className="camera-image" ref={video} autoPlay muted playsInline hidden={!['opening', 'live'].includes(phase)}
       onCanPlay={() => {
         if (stream.current && current.current.phase === 'opening') transition('live')
       }} aria-label={t('camera')} />
-    {phase === 'preview' && <img className="camera-image" src={image} alt={t('cameraPreview')} />}
-    <p className="camera-instruction">{t(error ?? prompts[phase])}</p>
+    {phase === 'preview' && <img className="camera-image" src={image} alt={t(phasePrompt('preview'))} />}
+    <p className="camera-instruction">{t(error ?? phasePrompt(phase))}</p>
     <div className="dialog-actions">
       {phase === 'live' && <button className="action solid" type="button" onClick={capture}><Camera size={18} aria-hidden="true" />{t('capture')}</button>}
       {phase === 'preview' && <>

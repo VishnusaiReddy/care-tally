@@ -28,12 +28,12 @@ it('uses the next free New Case label', () => {
   expect(alpha).not.toHaveProperty('patientName')
 })
 
-it('renders the same saved case name in the heading and selector', () => {
+it('renders the saved case name in the selector without duplicating it above the selector', () => {
   const state = emptyState()
   const added = makeNewCase(state.stays, 'alpha', t)
   const renamed = renameCase(added, 'Ward A')
   const html = renderCase({ ...state, active: renamed.id, stays: [...state.stays, renamed] })
-  expect(html).toContain('<p class="case-heading">Ward A</p>')
+  expect(html).not.toContain('class="case-heading"')
   expect(html).toContain('<span class="case-label" title="Ward A">Ward A</span>')
 })
 

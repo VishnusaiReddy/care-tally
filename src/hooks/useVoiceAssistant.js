@@ -3,7 +3,8 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 const SPEECH_COOLDOWN = 250
 const PERMISSION_ERRORS = new Set(['not-allowed', 'service-not-allowed'])
 
-export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatus, onTranscript, onHeard }) {
+export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatus, onTranscript, onHeard,
+  shouldShowTranscript = () => true, localSpeech = false }) {
   let assistantActive = false
   let running = false
   let pausing = false
@@ -87,23 +88,34 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
       if (assistantActive && !pausing && !reply) report('listening')
     }
     recognition.onresult = (event) => {
-      if (!assistantActive || pausing || reply) return
-      const results = Array.from(event.results).slice(processed)
-      const interimIndex = results.findIndex((result) => !result.isFinal)
+      if (!assistantActive) return
+      // A bare transcript event is a standalone snapshot, without the browser's cumulative result metadata.
+      const standalone = event.resultIndex === undefined && event.results[0]?.isFinal === undefined
+      const start = standalone ? 0 : Math.max(processed, event.resultIndex ?? 0)
+      const results = Array.from(event.results).slice(start)
+      const interimIndex = results.findIndex((result) => result.isFinal === false)
       const newFinals = interimIndex === -1 ? results : results.slice(0, interimIndex)
+      const final = newFinals.map((result) => result[0].transcript).join(' ').trim()
+      if (!standalone) processed = start + newFinals.length
+      if (pausing || reply) {
+        // Recognition can deliver a final result after abort() has been requested.
+        if (final) onHeard(final, true, true)
+        return
+      }
       const heard = results.map((result) => result[0].transcript).join(' ').trim()
       if (!heard) return
       retryDelay = 0
-      onTranscript({ text: heard, interim: interimIndex !== -1 })
+      if (shouldShowTranscript(heard)) onTranscript({ text: heard, interim: interimIndex !== -1 })
       if (interimIndex !== -1) onHeard(heard, false)
-      processed += newFinals.length
-      const final = newFinals.map((result) => result[0].transcript).join(' ').trim()
       if (final && assistantActive && !pausing && !reply) onHeard(final, true)
     }
     recognition.onerror = ({ error }) => {
       if (!assistantActive || pausing) return
       if (PERMISSION_ERRORS.has(error)) block()
-      else if (error !== 'no-speech' && error !== 'aborted') recover()
+      else if (['language-not-supported', 'audio-capture'].includes(error)) {
+        stop()
+        report('unsupported')
+      } else if (error !== 'no-speech' && error !== 'aborted') recover()
     }
     recognition.onend = () => {
       running = false
@@ -149,13 +161,14 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
       }
     },
     speak(text, voiceLanguage = lang) {
-      if (!synthesis || !makeUtterance || !text) return
+      if (!synthesis || !makeUtterance || !text) return false
+      const voices = synthesis.getVoices().filter((voice) => !localSpeech || voice.localService)
+      const preferred = voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase())
+        ?? voices.find((voice) => voice.lang.split('-')[0] === voiceLanguage.split('-')[0])
+      if (localSpeech && !preferred) return false
       const utterance = makeUtterance(text)
       utterance.lang = voiceLanguage
       utterance.rate = 0.9
-      const voices = synthesis.getVoices()
-      const preferred = voices.find((voice) => voice.lang.toLowerCase() === voiceLanguage.toLowerCase())
-        ?? voices.find((voice) => voice.lang.split('-')[0] === voiceLanguage.split('-')[0])
       if (preferred) utterance.voice = preferred
       const wasSpeaking = reply?.started
       reply = { utterance, started: false }
@@ -164,6 +177,7 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
       report('speaking')
       pause()
       play()
+      return true
     },
     dispose() {
       if (recognition) recognition.onstart = recognition.onresult = recognition.onerror = recognition.onend = null
@@ -172,24 +186,30 @@ export function createVoiceLoop({ recognition, synthesis, makeUtterance, onStatu
   }
 }
 
-export function useVoiceAssistant({ lang, onHeard }) {
+export function useVoiceAssistant({ lang, onHeard, shouldShowTranscript }) {
   const recognition = useRef(null)
   const loop = useRef(null)
-  const supported = typeof window !== 'undefined' && Boolean(window.SpeechRecognition ?? window.webkitSpeechRecognition)
-  const [state, setState] = useState({ status: supported ? 'ready' : 'unsupported', assistantActive: false })
+  const [state, setState] = useState({ status: 'unsupported', assistantActive: false })
+  const [availability, setAvailability] = useState(null)
   const [transcript, setTranscript] = useState(null)
-  const deliver = useEffectEvent(onHeard)
+  const latestVoiceHandlerRef = useRef(onHeard)
+  latestVoiceHandlerRef.current = onHeard
+  const showTranscript = useEffectEvent((text) => shouldShowTranscript?.(text) ?? true)
 
   useEffect(() => {
     const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition
-    recognition.current = Recognition ? new Recognition() : null
+    const engine = Recognition ? new Recognition() : null
+    recognition.current = engine && 'processLocally' in engine ? engine : null
+    if (recognition.current) recognition.current.processLocally = true
     const assistant = createVoiceLoop({
       recognition: recognition.current,
       synthesis: window.speechSynthesis,
       makeUtterance: window.SpeechSynthesisUtterance && ((text) => new window.SpeechSynthesisUtterance(text)),
       onStatus: setState,
       onTranscript: setTranscript,
-      onHeard: (text, final) => deliver(text, final),
+      onHeard: (text, final, negativeOnly) => latestVoiceHandlerRef.current(text, final, negativeOnly),
+      shouldShowTranscript: (text) => showTranscript(text),
+      localSpeech: true,
     })
     loop.current = assistant
     return () => {
@@ -200,16 +220,58 @@ export function useVoiceAssistant({ lang, onHeard }) {
   }, [])
 
   useEffect(() => {
-    loop.current?.setLanguage(lang)
+    const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition
+    if (!recognition.current) return
+    let current = true
+    const assistant = loop.current
+    assistant.stop()
+    function ready(locale) {
+      if (!current) return
+      setAvailability({ language: lang, locale: locale || null })
+    }
+    if (typeof Recognition.available !== 'function') {
+      ready(lang)
+    } else {
+      const alternatives = lang === 'en-IN' ? [lang, 'en-US'] : [lang]
+      Promise.all(alternatives.map(async (locale) => ({
+        locale, status: await Recognition.available({ langs: [locale], processLocally: true }),
+      }))).then((options) => {
+        if (!current) return
+        const installed = options.find(({ status }) => status === 'available')
+        if (installed) return ready(installed.locale)
+        const downloadable = options.find(({ status }) => status === 'downloadable')
+        setAvailability({ language: lang, locale: null, downloadable: downloadable?.locale })
+      }).catch(() => ready(null))
+    }
+    return () => { current = false }
   }, [lang])
 
+  useEffect(() => {
+    if (availability?.language === lang && availability.locale) loop.current?.setLanguage(availability.locale)
+  }, [availability, lang])
+
+  async function installOfflineVoice() {
+    const locale = availability?.downloadable
+    const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition
+    if (!locale || typeof Recognition?.install !== 'function') return
+    try {
+      if (!await Recognition.install({ langs: [locale], processLocally: true })) return
+      setAvailability((current) => current?.language === lang ? { language: lang, locale } : current)
+    } catch { /* The typed command fallback stays available. */ }
+  }
+
+  const supported = availability?.language === lang && Boolean(availability.locale)
+    && !['unsupported', 'micBlocked', 'voiceFailed'].includes(state.status)
   return {
     ...state,
+    status: availability?.locale ? state.status : 'unsupported',
     transcript,
     supported,
-    start: () => loop.current?.start(),
+    installable: availability?.language === lang && Boolean(availability.downloadable),
+    installOfflineVoice,
+    start: () => { if (supported) loop.current?.start() },
     stop: () => loop.current?.stop(),
-    speak: (text) => loop.current?.speak(text),
+    speak: (text) => loop.current?.speak(text, lang),
     clearTranscript: () => setTranscript(null),
   }
 }

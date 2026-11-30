@@ -4,7 +4,7 @@ import App from './App'
 import { Counter, Cover } from './Views'
 import { translator } from './i18n'
 import { sumAdvances } from './utils/reconcile'
-import { expireLiveResult } from './utils/live'
+import { expireLiveResult, paymentPeriodTotal } from './utils/live'
 import { speechAction } from './utils/speech'
 import { findDeleteMatches, makeStay, readState, removeActivePayments } from './utils/stay'
 
@@ -40,26 +40,43 @@ it('returns both ledger numbers for duplicate amounts and accepts an explicit se
   expect(speechAction('three', { deletion: 'choose' })).toEqual({ action: 'chooseDeletion', number: 3 })
 })
 
-it('clears completed live results after three seconds and cancels stale timers', () => {
+it('clears transient live feedback after 3.5 seconds and keeps active prompts', () => {
   vi.useFakeTimers()
   try {
     const reset = vi.fn()
-    for (const key of ['saved', 'notSaved', 'deleted', 'paymentsCleared']) {
+    for (const key of ['saved', 'notSaved', 'deleted', 'paymentsCleared', 'photoUploaded', 'documentRemoved', 'careProfileSaved']) {
       expireLiveResult(key, reset)
-      vi.advanceTimersByTime(2999)
+      vi.advanceTimersByTime(3499)
       expect(reset).not.toHaveBeenCalled()
       vi.advanceTimersByTime(1)
       expect(reset).toHaveBeenCalledTimes(1)
       reset.mockClear()
     }
     expireLiveResult('saved', reset)()
-    vi.advanceTimersByTime(3000)
+    expireLiveResult('askDocumentTitle', reset)
+    expireLiveResult('whichReceiptPayment', reset)
+    vi.advanceTimersByTime(3500)
     expect(reset).not.toHaveBeenCalled()
   } finally {
     vi.useRealTimers()
   }
 })
 
+it('sums payments for the local day, last seven days, and calendar month', () => {
+  const now = new Date('2026-12-03T08:00:00Z')
+  const entries = [
+    { amount: 1.01, time: '2026-12-02T18:30:00Z' },
+    { amount: 2, time: '2026-12-02T18:29:59Z' },
+    { amount: 4, time: '2026-11-30T18:30:00Z' },
+    { amount: 8, time: '2026-11-29T18:30:00Z' },
+    { amount: 16, time: '2026-11-29T18:29:59Z' },
+    { amount: 32, time: '2026-11-26T18:29:59Z' },
+  ]
+  expect(paymentPeriodTotal(entries, 'paidToday', now)).toBe(1.01)
+  expect(paymentPeriodTotal(entries, 'paidThisWeek', now)).toBe(31.01)
+  expect(paymentPeriodTotal(entries, 'paidThisMonth', now)).toBe(7.01)
+  expect(paymentPeriodTotal(entries, 'paymentSummary', now)).toBe(63.01)
+})
 it('clears all payments only in the active case', () => {
   const alpha = { ...makeStay('alpha', 'case', 2), entries: [payment('SHARED', 3800), payment('SECOND', 12000)], insured: '50000' }
   const beta = { ...makeStay('beta', 'case', 3), entries: [payment('SHARED', 5000)] }
@@ -75,6 +92,24 @@ function counterMarkup(entries, deducted) {
   const stay = { ...makeStay('alpha', 'case', 2), entries, finalBill: '58500', deducted }
   return renderToStaticMarkup(<Counter stay={stay} t={t} />)
 }
+
+it('omits empty funding buckets on the card and in WhatsApp', () => {
+  const markup = counterMarkup([payment('CT-041', 10000)], '10000')
+  for (const output of [markup, shareText(markup)]) {
+    expect(output).toContain('of which own money ₹10,000')
+    expect(output).not.toMatch(/(?:insurance|scheme|source not recorded) ₹0/u)
+  }
+  expect(shareText(counterMarkup([], '0'))).not.toContain('of which')
+})
+
+it('shows the cover helper for both blank and zero sum insured', () => {
+  for (const insured of ['', '0']) {
+    const stay = { ...makeStay('alpha', 'case', 2), insured, claimed: '0' }
+    const markup = renderToStaticMarkup(<Cover stay={stay} t={t} />)
+    expect(markup).toContain('Tap Keypad or speak your Total Insurance to track remaining cover')
+    expect(markup).not.toContain('class="hero-number"')
+  }
+})
 
 function shareText(markup) {
   const url = markup.match(/href="(https:\/\/wa\.me\/\?text=[^"]+)"/)[1]

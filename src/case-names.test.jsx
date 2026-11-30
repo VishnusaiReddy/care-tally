@@ -10,6 +10,8 @@ const t = translator('en')
 
 afterEach(() => vi.unstubAllGlobals())
 
+const selectedCase = (name) => `<span class="case-label" title="${name}">${name}</span>`
+
 function showCase(active, ...stays) {
   vi.stubGlobal('localStorage', {
     getItem: (key) => key === STORAGE_KEY ? JSON.stringify({ active, stays, language: 'en' }) : null,
@@ -21,8 +23,8 @@ it('shows the active case label and restores the first case name when switching 
   const alpha = { ...makeStay('alpha', 'case', 2), name: 'Sample Stay', patientName: 'Vishnu' }
   const beta = makeStay('beta', 'case', 3)
 
-  expect(showCase(beta.id, alpha, beta)).toContain('<p class="case-heading">Stay 03</p>')
-  expect(showCase(alpha.id, alpha, beta)).toContain('<p class="case-heading">Sample Stay · Vishnu</p>')
+  expect(showCase(beta.id, alpha, beta)).toContain(selectedCase('Stay 03'))
+  expect(showCase(alpha.id, alpha, beta)).toContain(selectedCase('Sample Stay · Vishnu'))
 })
 
 it('stores the default case label, empty patient name, and creation date for a new case', () => {
@@ -44,28 +46,26 @@ it('keeps the two patient names independent', () => {
   const alpha = { ...makeStay('alpha', 'case', 2), patientName: 'Vishnu' }
   const beta = { ...makeStay('beta', 'case', 3), patientName: 'Meera' }
 
-  expect(showCase(beta.id, alpha, beta)).toContain('<p class="case-heading">Stay 03 · Meera</p>')
-  expect(showCase(alpha.id, alpha, beta)).toContain('<p class="case-heading">Stay 02 · Vishnu</p>')
+  expect(showCase(beta.id, alpha, beta)).toContain(selectedCase('Stay 03 · Meera'))
+  expect(showCase(alpha.id, alpha, beta)).toContain(selectedCase('Stay 02 · Vishnu'))
 })
 
-it('changes the displayed selector and heading when a case is renamed', () => {
+it('changes the displayed selector when a case is renamed', () => {
   const stay = { ...makeStay('alpha', 'case', 2), patientName: 'Vishnu' }
   const renamed = renameCase(stay, 'Sample Stay')
 
   expect(showCase(stay.id, stay)).toContain('<span class="case-label" title="Stay 02 · Vishnu">Stay 02 · Vishnu</span>')
   const markup = showCase(renamed.id, renamed)
   expect(markup).toContain('<span class="case-label" title="Sample Stay">Sample Stay</span>')
-  expect(markup).toContain('<p class="case-heading">Sample Stay</p>')
 })
 
-it('preserves legacy name text as one label across the heading, selector, and dropdown', () => {
+it('preserves legacy name text as one label across the selector and dropdown', () => {
   const stay = makeStay('alpha', 'case', 2)
-  expect(showCase(stay.id, stay)).toContain('<p class="case-heading">Stay 02</p>')
+  expect(showCase(stay.id, stay)).toContain(selectedCase('Stay 02'))
 
   const named = { ...stay, patientName: 'Vishnu' }
   const markup = showCase(named.id, named)
   expect(markup).toContain('<span class="case-label" title="Stay 02 · Vishnu">Stay 02 · Vishnu</span>')
-  expect(markup).toContain('<p class="case-heading">Stay 02 · Vishnu</p>')
   expect(markup).toContain('<span>Stay 02 · Vishnu</span>')
 })
 
@@ -97,7 +97,7 @@ it('switches the header, ledger, total, Counter Card, and cover balance while pr
     const receipt = stay.entries[0].receipt
     const otherReceipt = other.entries[0].receipt
 
-    expect(screen).toContain(`<p class="case-heading">${stay.name} · ${stay.patientName}</p>`)
+    expect(screen).toContain(selectedCase(`${stay.name} · ${stay.patientName}`))
     expect(screen).toContain(receipt)
     expect(screen).not.toContain(otherReceipt)
     expect(screen).toContain(`class="hero-number">${total}</p>`)

@@ -1,6 +1,8 @@
 import { ArrowUpRight, Camera, CircleCheck, FileText, LockKeyhole, Plus, ReceiptText, ScanLine, Send, Trash2 } from 'lucide-react'
 import schemes from './data/schemes.json'
 import { schemeSummary } from './i18n'
+import { categoryLabel } from './utils/categories'
+import { latestHospital } from './utils/care'
 import { fundingLabel } from './utils/payment'
 import { isUnverified, parseIndianAmount, reconcileDischarge, sumAdvances } from './utils/reconcile'
 import { coverAfterPayments, dischargeGapText, fundingBreakdown, money, stayName, timestamp } from './utils/stay'
@@ -10,7 +12,12 @@ function FundingTag({ entry, t }) {
   return <span className="funding-tag">{fundingLabel(entry.funding, t)}</span>
 }
 
-export function Payments({ stay, total, t, openPad, attach, photoBusy, undoPayment, openCamera, deletePayment, clearPayments, viewPhoto }) {
+function paymentDestination(entry, t) {
+  if (!entry.recipient) return entry.hospitalName ? `${t('hospital')}: ${entry.hospitalName}` : ''
+  return `${t('recipient')}: ${entry.recipient}${entry.hospitalName ? ` — ${entry.hospitalName}` : ''}`
+}
+
+export function Payments({ stay, total, t, openPad, attach, photoBusy, undoPayment, openCamera, deletePayment, clearPayments, viewPhoto, explainReceipt }) {
   const missing = stay.entries.filter(isUnverified).length
   return (
     <div className="view-stack">
@@ -25,7 +32,6 @@ export function Payments({ stay, total, t, openPad, attach, photoBusy, undoPayme
         <div className="section-heading">
           <h2 id="payment-heading">{t('history')}</h2>
           {missing > 0 && <span className="missing-count"><span className="numeric">{missing}</span> {t('proof')}</span>}
-          {stay.entries.length > 0 && <button className="utility add-inline" onClick={openPad}><Plus size={16} aria-hidden="true" />{t('addPayment')}</button>}
           {stay.entries.length > 0 && <button className="utility" type="button" onClick={undoPayment}>{t('undoPayment')}</button>}
         </div>
         {stay.entries.length === 0 ? (
@@ -40,7 +46,7 @@ export function Payments({ stay, total, t, openPad, attach, photoBusy, undoPayme
               <li className="payment-slip" key={entry.id}>
                 <div className="slip-top">
                   <span className="slip-index numeric">{String(index + 1).padStart(2, '0')}</span>
-                  <div><h3>{t('advance')}</h3><time dateTime={entry.time}>{timestamp(entry.time)}</time></div>
+                  <div><h3>{categoryLabel(entry.category, t)}</h3><time dateTime={entry.time}>{timestamp(entry.time)}</time></div>
                   <div className="slip-tags">
                     <strong className="numeric slip-amount">{money.format(entry.amount)}</strong>
                     <FundingTag entry={entry} t={t} />
@@ -49,13 +55,16 @@ export function Payments({ stay, total, t, openPad, attach, photoBusy, undoPayme
                       onClick={() => deletePayment(entry)}><Trash2 size={16} aria-hidden="true" /></button>
                   </div>
                 </div>
-                {entry.recipient && <p className="receipt-ref">{t('recipient')} {entry.recipient}</p>}
+                {(entry.recipient || entry.hospitalName) && <p className="receipt-ref">{paymentDestination(entry, t)}</p>}
                 {entry.name && <p className="receipt-ref">{t('patientOrPayee')} {entry.name}</p>}
                 {entry.receipt && <p className="receipt-ref">{t('receiptRef')} <span className="numeric">{entry.receipt}</span></p>}
                 {(isUnverified(entry) || entry.photo) && <div className="slip-actions">
                   {isUnverified(entry) && <span className="stamp">UNVERIFIED</span>}
                   {entry.photo ? (
-                    <button className="small-action" onClick={() => viewPhoto(entry.photo)}><CircleCheck size={16} aria-hidden="true" />{t('photoAttached')}</button>
+                    <div className="proof-actions">
+                      <button className="small-action" type="button" onClick={() => viewPhoto(entry.photo)}><CircleCheck size={16} aria-hidden="true" />{t('photoAttached')}</button>
+                      <button className="small-action" type="button" onClick={() => explainReceipt(entry)}><FileText size={16} aria-hidden="true" />{t('explainReceipt')}</button>
+                    </div>
                   ) : (
                     <div className="proof-actions">
                       <button className="small-action" type="button" onClick={() => openCamera(entry.id)}>
@@ -96,10 +105,10 @@ export function Cover({ stay, t, language, updateField, openPad }) {
         <p className="formula">{t('insured')} − {t('claimed')} − {t('coveredPayments')} = {t('balance')}</p>
         <StayMoney field="insured" {...{ stay, t, updateField, openPad }} />
         <StayMoney field="claimed" {...{ stay, t, updateField, openPad }} />
-        <div className="cover-result" aria-live="polite">
+        {insured === null || insured === 0 ? <p className="cover-start" aria-live="polite">{t('coverStart')}</p> : <div className="cover-result" aria-live="polite">
           <div><strong>{t('balance')}</strong><p className="hero-number">{balance === null ? '—' : money.format(balance)}</p></div>
           <p>{t('coverNote')}</p>
-        </div>
+        </div>}
         {unknown > 0 && <p className="guidance">{t('unknownCover', { amount: money.format(unknown) })}</p>}
       </section>
       {stay.claims?.length > 0 && <section className="panel">
@@ -153,11 +162,17 @@ function breakdown(t, total, finalBill, deducted, result) {
 
 const displayMoney = (amount) => amount == null ? '—' : money.format(amount)
 
-export function Counter({ stay, t, updateField, openPad, scan, scanning, wipe }) {
+const fundingBreakdownLabels = {
+  own: 'fundingBreakdownOwn', insurance: 'fundingBreakdownInsurance',
+  scheme: 'fundingBreakdownScheme', unknown: 'fundingBreakdownUnknown',
+}
+
+export function Counter({ stay, t, updateField, openPad, scan, scanning }) {
   const total = sumAdvances(stay.entries)
-  const funding = t('fundingBreakdown', Object.fromEntries(
-    Object.entries(fundingBreakdown(stay.entries)).map(([source, amount]) => [source, money.format(amount)]),
-  ))
+  const hospital = latestHospital(stay)
+  const sources = Object.entries(fundingBreakdown(stay.entries)).filter(([, amount]) => amount !== 0)
+    .map(([source, amount]) => t(fundingBreakdownLabels[source], { amount: money.format(amount) }))
+  const funding = sources.length ? t('fundingBreakdown', { sources: sources.join(', ') }) : ''
   const finalBill = parseIndianAmount(stay.finalBill)
   const deducted = parseIndianAmount(stay.deducted)
   const result = finalBill !== null && deducted !== null ? reconcileDischarge(total, finalBill, deducted) : null
@@ -169,11 +184,11 @@ export function Counter({ stay, t, updateField, openPad, scan, scanning, wipe })
   const message = result ? t(result.hasDiscrepancy ? 'discrepancy' : 'match') : t('enterBoth')
   const contacts = [t('billing'), t('tpa'), `${t('helpline')} 14555`]
   const exported = [
-    `Care Tally · ${t('ticket')}`, stayName(stay, t), '',
-    ...rows.flatMap(([label, amount], index) => [`${label}: ${displayMoney(amount)}`, ...(index === 1 ? [funding] : [])]),
+    `Care Tally · ${t('ticket')}`, stayName(stay, t), ...(hospital ? [hospital] : []), '',
+    ...rows.flatMap(([label, amount], index) => [`${label}: ${displayMoney(amount)}`, ...(index === 1 && funding ? [funding] : [])]),
     ...(gap ? [`${gap.label}: ${gap.text}`] : []), message, '',
     ...stay.entries.map((entry) => [timestamp(entry.time), money.format(entry.amount),
-      entry.recipient && `${t('recipient')} ${entry.recipient}`,
+      paymentDestination(entry, t),
       entry.name && `${t('patientOrPayee')} ${entry.name}`, fundingLabel(entry.funding, t),
       entry.receipt && `${t('receiptRef')} ${entry.receipt}`, isUnverified(entry) && 'UNVERIFIED'].filter(Boolean).join(' · ')),
     '', ...contacts,
@@ -194,11 +209,11 @@ export function Counter({ stay, t, updateField, openPad, scan, scanning, wipe })
       </section>
       <section className="counter-ticket" aria-labelledby="ticket-title">
         <header className="ticket-heading"><FileText size={25} aria-hidden="true" /><div>
-          <h2 id="ticket-title">{t('ticket')}</h2><p>{stayName(stay, t)}</p>
+          <h2 id="ticket-title">{t('ticket')}</h2><p>{stayName(stay, t)}</p>{hospital && <p>{hospital}</p>}
         </div></header>
         <dl className="breakdown">
           {rows.map(([label, amount], index) => <div key={label}><dt>{label}</dt><dd className="numeric">{displayMoney(amount)}</dd>
-            {index === 1 && <dd className="numeric funding-breakdown">{funding}</dd>}
+            {index === 1 && funding && <dd className="numeric funding-breakdown">{funding}</dd>}
           </div>)}
           {gap && <div className="discharge-gap"><dt>{gap.label}</dt><dd className="numeric">{gap.text}</dd></div>}
         </dl>
@@ -208,7 +223,7 @@ export function Counter({ stay, t, updateField, openPad, scan, scanning, wipe })
         {stay.entries.length ? <ol className="ticket-log">
           {stay.entries.map((entry) => <li key={entry.id}>
             <div><strong className="numeric">{money.format(entry.amount)}</strong><time dateTime={entry.time}>{timestamp(entry.time)}</time>
-              {entry.recipient && <span className="ticket-ref">{t('recipient')} {entry.recipient}</span>}
+              {(entry.recipient || entry.hospitalName) && <span className="ticket-ref">{paymentDestination(entry, t)}</span>}
               {entry.name && <span className="ticket-ref">{t('patientOrPayee')} {entry.name}</span>}
               {entry.receipt && <span className="ticket-ref">{t('receiptRef')} <span className="numeric">{entry.receipt}</span></span>}
             </div>
@@ -224,11 +239,13 @@ export function Counter({ stay, t, updateField, openPad, scan, scanning, wipe })
       <a className="action solid" href={`https://wa.me/?text=${encodeURIComponent(exported)}`} target="_blank" rel="noreferrer">
         <Send size={18} aria-hidden="true" />{t('share')}
       </a>
-      <button className="action wipe-button" onClick={wipe}><Trash2 size={18} aria-hidden="true" />{t('wipe')}</button>
     </div>
   )
 }
 
-export function LocalNote({ t }) {
-  return <p className="local-note"><LockKeyhole size={14} aria-hidden="true" />{t('local')}</p>
+export function LocalNote({ t, wipe }) {
+  return <div className="local-storage">
+    <p className="local-note"><LockKeyhole size={14} aria-hidden="true" />{t('local')}</p>
+    {wipe && <button className="wipe-link" type="button" onClick={wipe}>{t('wipe')}</button>}
+  </div>
 }

@@ -44,7 +44,7 @@ it('fills the spoken payment fields in order and refuses to skip required detail
     draft = answerPaymentField(draft, field, phrase, speechAction(phrase))
   }
   expect(nextPaymentField(draft)).toBeNull()
-  expect(preparePayment(draft)).toEqual({ amount: 5000, recipient: 'pharmacy', name: 'Asha', receipt: '0123', funding: 'own' })
+  expect(preparePayment(draft)).toEqual({ amount: 5000, recipient: 'pharmacy', name: 'Asha', receipt: '0123', funding: 'own', category: 'pharmacy' })
 })
 
 it('accepts explicit skips for name and receipt and preserves fields already spoken', () => {
@@ -80,6 +80,50 @@ it('keeps the receipt homophone out of amount and payee parsing', () => {
   expect(speechAction('Paid 1500 to Suresh')).toMatchObject({ amount: 1500, recipient: 'Suresh' })
 })
 
+it.each([
+  ['Paid 450 at the pharmacy', 450, 'pharmacy'],
+  ['Paid 850 for a medicine refill', 850, 'pharmacy'],
+  ['OPD 600', 600, 'opd'],
+  ['Paid 750 to the doctor', 750, 'opd'],
+  ['Paid 1200 for a lab test receipt LAB-01', 1200, 'lab'],
+])('recognizes the amount and care category in "%s"', (input, amount, category) => {
+  expect(speechAction(input)).toMatchObject({ action: 'payment', amount, category })
+})
+
+it.each([
+  ['paid 5000rs', 5000], ['567 rs', 567], ['5000 rupees', 5000],
+  ['मैंने ५००० रुपये दिए', 5000], ['నేను ౫౦౦౦ రూపాయలు చెల్లించాను', 5000],
+])('parses a casual or amount-only payment “%s”', (phrase, amount) => {
+  expect(speechAction(phrase)).toEqual({ action: 'payment', amount, receipt: '' })
+})
+
+it.each(['I', 'me', 'my', 'we', 'maine', 'nenu', 'मैंने', 'నేను'])('does not save %s as a patient or payee', (word) => {
+  expect(speechAction(`paid 500 for ${word}`)).toMatchObject({ action: 'payment', amount: 500, name: '' })
+  const draft = paymentDraft({ amount: 500, recipient: 'Billing', name: word, funding: 'own' })
+  expect(preparePayment(draft).name).toBe('')
+})
+
+it.each([
+  ['open cover', { action: 'cover' }], ['open discharge', { action: 'counter' }],
+  ['भुगतान खोलें', { action: 'payments' }], ['డిశ్చార్జ్ తెరవండి', { action: 'counter' }],
+  ['undo payment', { action: 'undoPayment' }], ['edit payment', { action: 'editPayment' }],
+  ['delete last payment', { action: 'deleteLastPayment' }], ['भुगतान १ मिटाएँ', { action: 'deletePayment', number: 1 }],
+  ['total insurance 5 lakhs', { action: 'set', field: 'insured', amount: 500000 }],
+  ['sum insured 500000', { action: 'set', field: 'insured', amount: 500000 }],
+  ['amount claimed 125000', { action: 'set', field: 'claimed', amount: 125000 }],
+  ['final bill 58500', { action: 'set', field: 'finalBill', amount: 58500 }],
+  ['deducted 12000', { action: 'set', field: 'deducted', amount: 12000 }],
+  ['कुल बीमा राशि पाँच लाख', { action: 'set', field: 'insured', amount: 500000 }],
+  ['మొత్తం బీమా ఐదు లక్షలు', { action: 'set', field: 'insured', amount: 500000 }],
+  ['total paid today', { action: 'paymentSummary', period: 'paidToday' }],
+  ['paid this week', { action: 'paymentSummary', period: 'paidThisWeek' }],
+  ['paid this month', { action: 'paymentSummary', period: 'paidThisMonth' }],
+  ['summary', { action: 'paymentSummary', period: 'paymentSummary' }],
+  ['आज कुल भुगतान', { action: 'paymentSummary', period: 'paidToday' }],
+  ['ఈ నెల చెల్లింపులు', { action: 'paymentSummary', period: 'paidThisMonth' }],
+])('routes the local command “%s”', (phrase, action) => {
+  expect(speechAction(phrase)).toEqual(action)
+})
 it.each([
   ['', ''], ['pharmacy', 'Pharmacy'], ['cash counter', 'Cash counter'],
   ['Billing', 'Billing'], ['Diagnostics', 'Diagnostics'], ['Suresh', 'Other'],

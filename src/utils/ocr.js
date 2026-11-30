@@ -1,4 +1,11 @@
 import { normalizeDigits, parseIndianAmount } from './reconcile'
+import workerPath from 'tesseract.js/dist/worker.min.js?url'
+import corePath from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url'
+import englishModel from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url'
+import hindiModel from '@tesseract.js-data/hin/4.0.0_best_int/hin.traineddata.gz?url'
+import teluguModel from '@tesseract.js-data/tel/4.0.0_best_int/tel.traineddata.gz?url'
+
+const models = { en: ['eng', englishModel], hi: ['hin', hindiModel], te: ['tel', teluguModel] }
 
 function extractField(lines, labels) {
   const values = new Set()
@@ -13,28 +20,34 @@ function extractField(lines, labels) {
   return values.size === 1 ? String([...values][0]) : ''
 }
 
+export async function readPhotoText(photo, signal, language = 'en') {
+  const { createWorker } = await import('tesseract.js')
+  const [code, model] = models[language] ?? models.en
+  const langPath = new URL('.', new URL(model, window.location.href)).href
+  signal.throwIfAborted()
+  let cancel
+  let rejectWorker
+  const aborted = new Promise((_, reject) => { cancel = () => reject(signal.reason) })
+  const workerFailed = new Promise((_, reject) => { rejectWorker = reject })
+  signal.addEventListener('abort', cancel, { once: true })
+  const starting = createWorker(code, 1, {
+    workerPath, corePath, langPath, workerBlobURL: false, cacheMethod: 'none', errorHandler: rejectWorker,
+  })
+  try {
+    const worker = await Promise.race([starting, aborted, workerFailed])
+    const { data: result } = await Promise.race([worker.recognize(photo), aborted, workerFailed])
+    return result.text
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    void starting.then((worker) => worker.terminate(), () => {})
+  }
+}
+
 export async function scanBill(file, signal) {
   if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') throw new Error('Unsupported image')
-  const [{ createWorker }, { default: workerPath }] = await Promise.all([
-    import('tesseract.js'), import('tesseract.js/dist/worker.min.js?url'),
-  ])
-  signal.throwIfAborted()
-  const worker = await createWorker('eng', 1, { workerPath })
-  const stop = () => { void worker.terminate() }
-  try {
-    signal.throwIfAborted()
-    signal.addEventListener('abort', stop, { once: true })
-    const text = await Promise.race([
-      worker.recognize(file).then(({ data }) => data.text),
-      new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
-    ])
-    const lines = normalizeDigits(text).split(/\r?\n/u)
-    return {
-      finalBill: extractField(lines, /\b(?:final bill(?: total)?|grand total|total bill(?: amount)?|gross bill(?: amount)?)\b/iu),
-      deducted: extractField(lines, /\b(?:advances? deducted(?: by (?:the )?hospital)?|hospital deductions?|advance adjustment|less\s*[:\-]?\s*advance)\b/iu),
-    }
-  } finally {
-    signal.removeEventListener('abort', stop)
-    if (!signal.aborted) await worker.terminate()
+  const lines = normalizeDigits(await readPhotoText(file, signal)).split(/\r?\n/u)
+  return {
+    finalBill: extractField(lines, /\b(?:final bill(?: total)?|grand total|total bill(?: amount)?|gross bill(?: amount)?)\b/iu),
+    deducted: extractField(lines, /\b(?:advances? deducted(?: by (?:the )?hospital)?|hospital deductions?|advance adjustment|less\s*[:\-]?\s*advance)\b/iu),
   }
 }

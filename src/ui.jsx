@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Camera, ChevronDown, Delete, Grid2X2, Pencil, ReceiptText, Trash2, X } from 'lucide-react'
 import { parseIndianAmount } from './utils/reconcile'
+import { defaultCategory, paymentCategories } from './utils/categories'
 import { canSkipPaymentField, fundingSources, nextPaymentField, payeeOptions, preparePayment, suggestedPayee } from './utils/payment'
 import { stayName, timestamp } from './utils/stay'
 
@@ -176,6 +177,16 @@ export function PaymentForm({ draft, t, keypad, prompt, voice, toggleVoice, onCh
       event.preventDefault()
       if (payment) onAccept(payment)
     }}>
+      <fieldset className="category-picker">
+        <legend>{t('category')}</legend>
+        <div className="category-pills">
+          {Object.entries(paymentCategories).map(([id, label]) => <label key={id}>
+            <input type="radio" name="payment-category" value={id} checked={(draft.category ?? defaultCategory) === id}
+              onChange={() => onChange('category', id)} />
+            <span>{t(label)}</span>
+          </label>)}
+        </div>
+      </fieldset>
       <MoneyField id="payment-amount" t={t} label={t('amount')} value={draft.amount}
         onChange={(value) => onChange('amount', value)} openPad={() => setShowKeys(!showKeys)} />
       {showKeys && <NumberKeys value={draft.amount} change={(value) => onChange('amount', value)} t={t} />}
@@ -192,6 +203,9 @@ export function PaymentForm({ draft, t, keypad, prompt, voice, toggleVoice, onCh
       {payee === 'Other' && <label className="ref-field">{t('otherPayee')}
         <input value={draft.recipient} onChange={(event) => onChange('recipient', event.target.value)} maxLength={60} required />
       </label>}
+      <label className="ref-field">{t('paymentHospital')}
+        <input value={draft.hospitalName} onChange={(event) => onChange('hospitalName', event.target.value)} maxLength={120} />
+      </label>
       <label className="ref-field">{t('paymentName')}
         <input value={draft.name ?? ''} onChange={(event) => onChange('name', event.target.value)} maxLength={60} />
       </label>

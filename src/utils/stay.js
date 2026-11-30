@@ -1,4 +1,5 @@
 import { translator } from '../i18n'
+import { careProfileFields, sampleCareProfile } from './care'
 import { isUnverified, normalizeDigits, remainingCover, sumAdvances } from './reconcile'
 
 export const STORAGE_KEY = 'care-tally.v1'
@@ -32,6 +33,8 @@ function isTestCase(stay) {
 function isUnusedDefault(stay) {
   return stay.id === 'current' && stay.kind === 'current' && !stay.patientName && !stay.entries?.length
     && !stay.claims?.length && !stay.insured && !stay.claimed && !stay.finalBill && !stay.deducted
+    && !stay.careProfiles?.length && !Object.values(careProfileFields(stay.careProfile)).some(Boolean)
+    && !stay.medicines?.length && !stay.documents?.length
     && (!stay.name || ['en', 'hi', 'te'].some((lang) => {
       const t = translator(lang)
       return stay.name === t('current') || stay.name === stayName({ kind: 'current', number: 1 }, t)
@@ -44,6 +47,8 @@ export function readState() {
     if (!saved?.stays?.some((stay) => stay.id === saved.active)) return emptyState()
     const t = translator(saved.language)
     const upgrade = saved.caseListVersion !== 1
+    const migrateProfiles = saved.stays.some((stay) => Object.hasOwn(stay, 'careProfile')
+      || (stay.id === 'sample' && !Array.isArray(stay.careProfiles)))
     const stays = upgrade ? saved.stays.filter((stay) => !isTestCase(stay) && !isUnusedDefault(stay)) : [...saved.stays]
     const active = stays.some(({ id }) => id === saved.active) ? saved.active : 'sample'
     if (active === 'sample' && !stays.some(({ id }) => id === 'sample')) stays.push(makeSample(t))
@@ -56,10 +61,20 @@ export function readState() {
         const patient = stay.patientName?.trim()
         const name = stay.id === 'sample' ? t('sampleStay')
           : patient && patient !== label ? `${label} · ${patient}` : label
-        return { ...renameCase(stay, name), createdAt: stay.createdAt ?? null }
+        const entries = stay.id === 'sample' ? stay.entries.map((entry) => {
+          const preset = samplePayments.find(({ id }) => id === entry.id)
+          if (!preset) return entry
+          return { ...entry, funding: entry.funding ?? preset.funding, category: entry.category ?? preset.category,
+            ...(!stay.careProfile && !stay.careProfiles && { hospitalName: entry.hospitalName ?? preset.hospitalName }) }
+        }) : stay.entries
+        const { careProfile, ...rest } = renameCase(stay, name)
+        const legacy = careProfileFields(careProfile ?? (stay.id === 'sample' ? sampleCareProfile : undefined))
+        const migrated = !Array.isArray(stay.careProfiles) && (Object.hasOwn(stay, 'careProfile') || stay.id === 'sample')
+          ? { careProfiles: Object.values(legacy).some(Boolean) ? [{ id: 'legacy-care-profile', ...legacy }] : [] } : {}
+        return { ...rest, ...migrated, entries, createdAt: stay.createdAt ?? null }
       }),
     }
-    if (upgrade) {
+    if (upgrade || migrateProfiles) {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch { /* Use the normalized cases for this session. */ }
     }
     return next
@@ -89,20 +104,24 @@ export function removeCase(state, id, { allowInactive = false } = {}) {
   return { ...state, active: 'sample', stays }
 }
 
+const samplePayments = [
+  { id: 'sample-1', amount: 10000, funding: 'own', receipt: 'CT-041', time: '2026-11-27T06:10:00.000Z' },
+  { id: 'sample-2', amount: 5000, funding: 'insurance', receipt: 'CT-052', time: '2026-11-28T08:50:00.000Z' },
+  { id: 'sample-3', amount: 800, funding: 'own', category: 'pharmacy', receipt: '', time: '2026-11-29T03:40:00.000Z' },
+].map((entry) => ({ ...entry, hospitalName: sampleCareProfile.hospitalName }))
+
 export function makeSample(t) {
   const sample = makeStay('sample', 'sample', 0, t)
   return {
     ...renameCase(sample, sample.name),
+    careProfiles: [{ id: 'sample-care-profile', ...careProfileFields(sampleCareProfile) }],
     insured: '5,00,000', claimed: '1,25,000', finalBill: '58,500', deducted: '12,000',
-    entries: [
-      { id: 'sample-1', amount: 10000, receipt: 'CT-041', time: '2026-11-27T06:10:00.000Z' },
-      { id: 'sample-2', amount: 5000, receipt: 'CT-052', time: '2026-11-28T08:50:00.000Z' },
-      { id: 'sample-3', amount: 800, receipt: '', time: '2026-11-29T03:40:00.000Z' },
-    ],
+    entries: samplePayments.map((entry) => ({ ...entry })),
   }
 }
 
 export function stayName(stay, t) {
+  if (stay.id === 'sample') return t('sampleStay')
   if (stay.name) return stay.name
   return stay.kind === 'sample' ? t('sampleStay') : `${t('stay')} ${String(stay.number).padStart(2, '0')}`
 }
